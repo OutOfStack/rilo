@@ -1,0 +1,56 @@
+export const $ = (id: string) => document.getElementById(id)!
+export const btn = (id: string) => $(id) as HTMLButtonElement
+export const input = (id: string) => $(id) as HTMLInputElement
+export const escape = (s: string) =>
+  s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+const paths: Record<string, string> = {
+  db: 'M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0v14a8 3 0 0 0 16 0V5 M4 12a8 3 0 0 0 16 0',
+  down: 'm6 9 6 6 6-6',
+  right: 'm9 6 6 6-6 6',
+  lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
+  activity: 'M2 12h5l3-9 4 18 3-9h5',
+  settings:
+    'M4 7h3m4 0h9M4 17h9m4 0h3 M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  search: 'M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6',
+  fold: 'm7 4 5 5 5-5M7 20l5-5 5 5',
+  table: 'M3 4h18v16H3z M3 9h18M3 14.5h18M9 9v11',
+  V: 'M2 12Q12 -3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  MV: 'M2 8 12 3 22 8 12 13Z M2 12 12 17 22 12 M2 16 12 21 22 16',
+  code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  play: 'M5 3 20 12 5 21Z',
+  x: 'm6 6 12 12M6 18 18 6',
+  plus: 'M4 12h16M12 4v16',
+  download: 'M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5',
+  flask: 'M9 3h6m-5 0v6L4 20h16L14 9V3M8 14h8',
+}
+export const icon = (name: string) =>
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + paths[name] + '"/></svg>'
+document
+  .querySelectorAll<HTMLElement>('[data-i]')
+  .forEach((el) => (el.innerHTML = icon(el.dataset.i!)))
+const key = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'
+$('findkey').textContent = key + 'P'
+$('runkey').textContent = key + '↵'
+
+export const modal = $('modal') as HTMLDialogElement
+export function show(title: string, html: string) {
+  $('actions').hidePopover()
+  $('heading').textContent = title
+  $('body').innerHTML = html
+  if (!modal.open) modal.showModal()
+}
+$('dismiss').onclick = () => modal.close()
+modal.onclose = () => {
+  if (!modal.open) $('body').replaceChildren()
+}
+window.onunhandledrejection = (e) => {
+  const msg = document.createElement('p')
+  msg.className = 'error'
+  msg.textContent = String(e.reason)
+  if (!modal.open) show('Request failed', '')
+  $('body').append(msg)
+}

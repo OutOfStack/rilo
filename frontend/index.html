@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+  />
+  <link rel="icon" href="data:," />
+  <title>Rilo</title>
+  <link rel="stylesheet" href="/src/workspace.css" />
+  <main>
+    <header>
+      <button id="profile">
+        <i data-i="db"></i><b id="alias">Connect</b><span id="database" class="muted"></span
+        ><i data-i="down"></i>
+      </button>
+      <span id="environment" class="tag" hidden></span>
+      <span id="guard" class="row guard"></span>
+      <span class="push"></span><i class="sep"></i>
+      <button id="activity" disabled><i data-i="activity"></i>Activity</button>
+      <button id="settings" aria-label="Manage connections" title="Manage connections">
+        <i data-i="settings"></i>
+      </button>
+    </header>
+    <aside>
+      <div class="asidehead row">
+        <span class="label">Objects</span
+        ><button
+          class="push"
+          id="refresh"
+          title="Refresh objects"
+          aria-label="Refresh objects"
+          disabled
+        >
+          ↻</button
+        ><button id="toggle" aria-label="Collapse all schemas" title="Collapse or expand schemas">
+          <i data-i="fold"></i>
+        </button>
+      </div>
+      <label class="row search"
+        ><i data-i="search"></i
+        ><input id="filter" type="search" placeholder="Find object…" aria-label="Find object" /><kbd
+          id="findkey"
+        ></kbd
+      ></label>
+      <div id="tree"></div>
+      <div
+        id="split"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Object browser width"
+        tabindex="0"
+        aria-valuenow="240"
+        aria-valuemin="198"
+        aria-valuemax="350"
+      ></div>
+    </aside>
+    <article>
+      <div id="tabs"></div>
+      <div class="toolbar">
+        <button class="primary" id="run">
+          <i data-i="play"></i><span id="scope">Run selection</span><kbd id="runkey"></kbd>
+        </button>
+        <button
+          class="primary"
+          id="script"
+          title="Run script preview"
+          aria-label="Run script preview"
+        >
+          <i data-i="down"></i>
+        </button>
+        <button id="cancel" class="outline" hidden>Cancel</button
+        ><span class="push muted" id="target"></span> <button id="commit" hidden>Commit</button
+        ><button id="rollback" hidden>Rollback</button>
+      </div>
+      <div class="editor" id="editor"></div>
+      <div class="resultbar">
+        <strong>Results</strong
+        ><select id="sets" aria-label="Statement result" hidden></select
+        ><button id="source" title="Return to source SQL"></button
+        ><span id="count" aria-live="polite"></span
+        ><button class="push" id="exportData"><i data-i="download"></i>Export</button>
+      </div>
+      <div class="grid" id="grid" tabindex="0" aria-label="Query results"></div>
+    </article>
+    <footer>
+      <span class="dot" id="dot"></span><span id="status">Disconnected</span
+      ><span class="push" id="position"></span><i class="sep"></i
+      ><button id="guide">Show usage guide</button>
+    </footer>
+  </main>
+  <div id="actions" popover>
+    <h3 id="objectName"></h3>
+    <button id="preview">Preview rows<small class="push">Enter</small></button>
+    <button id="details">Details…</button>
+    <button id="generate">Generate SQL…</button>
+    <button id="context">Copy schema…</button>
+    <button id="importData">Import CSV…</button>
+  </div>
+  <dialog id="modal" aria-labelledby="heading">
+    <div class="row dialoghead">
+      <h2 id="heading"></h2>
+      <button class="push" id="dismiss" aria-label="Close"><i data-i="x"></i></button>
+    </div>
+    <div id="body"></div>
+  </dialog>
+  <script type="module" src="/src/main.ts"></script>
+</html>
