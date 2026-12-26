@@ -4,7 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/csv"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -19,30 +20,28 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/outofstack/rilo/internal/engine/postgres"
 	"github.com/outofstack/rilo/internal/profiles"
-	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+var (
+	errExportFormat     = errors.New("unknown export format")
+	errRowWidth         = errors.New("wrong number of result columns")
+	errDuplicateColumns = errors.New("duplicate column names. Add aliases before JSON export")
+	errGuardedImport    = errors.New("read-only mode blocks imports")
+	errTableRequired    = errors.New("select a writable table")
+	errColumnName       = errors.New("invalid column name")
+	errGuideMissing     = errors.New("usage guide missing")
+)
+
+// EditAdvanced opens the profile’s TOML settings in a system editor.
 func (a *App) EditAdvanced(id string) error {
 	path, err := a.store.Advanced(id)
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("notepad.exe", path)
-	case "darwin":
-		cmd = exec.Command("open", "-t", path)
-	default:
-		cmd = exec.Command("xdg-open", path)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("open %s in a text editor", path)
-	}
-	go cmd.Wait()
-	return nil
+	return openFile(path, false)
 }
 
+// ShowGuide reveals the bundled usage guide in the system file manager.
 func (a *App) ShowGuide() error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -54,54 +53,60 @@ func (a *App) ShowGuide() error {
 	}
 	path := filepath.Join(base, "skills", "rilo", "SKILL.md")
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("usage guide missing at %s. Run wails build to package it", path)
+		return fmt.Errorf("%w at %s. Run wails build to package it", errGuideMissing, path)
 	}
+	return openFile(path, true)
+}
+
+// Use fixed system commands and pass the absolute path as a single argument.
+func openFile(path string, reveal bool) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	// Closing Rilo must not terminate an editor with unsaved changes.
+	ctx := context.Background()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("explorer.exe", "/select,", path)
+		if reveal {
+			cmd = exec.CommandContext(ctx, "explorer.exe", "/select,")
+		} else {
+			cmd = exec.CommandContext(ctx, "notepad.exe")
+		}
 	case "darwin":
-		cmd = exec.Command("open", "-R", path)
+		flag := "-t"
+		if reveal {
+			flag = "-R"
+		}
+		cmd = exec.CommandContext(ctx, "open", flag)
 	default:
-		cmd = exec.Command("xdg-open", filepath.Dir(path))
+		if reveal {
+			path = filepath.Dir(path)
+		}
+		cmd = exec.CommandContext(ctx, "xdg-open")
 	}
-	if err := cmd.Start(); err != nil {
-		return err
+	cmd.Args = append(cmd.Args, path)
+	if err = cmd.Start(); err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
 	}
-	go cmd.Wait()
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
 func (a *App) save(name string, write func(io.Writer) error) error {
-	path, err := wr.SaveFileDialog(a.ctx, wr.SaveDialogOptions{Title: "Save " + name, DefaultFilename: name})
+	path, err := a.dialogs.save(name)
 	if err != nil || path == "" {
 		return err
 	}
-	if _, err = os.Stat(path); err == nil {
-		if ok, e := confirm(a.ctx, "Replace existing file?", path); !ok {
-			return e
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".rilo-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	err = write(file)
-	if e := file.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	// The system save dialog has already asked before replacing a file.
+	return profiles.WriteFile(path, write)
 }
 
+// Export saves the loaded rows in the selected format.
 func (a *App) Export(result postgres.Result, format string) error {
 	if format != "csv" && format != "jsonl" {
-		return errors.New("unknown export format")
+		return errExportFormat
 	}
 	return a.save("rilo-results."+format, func(w io.Writer) error { return exportRows(w, result, format) })
 }
@@ -109,7 +114,7 @@ func (a *App) Export(result postgres.Result, format string) error {
 func exportRows(w io.Writer, r postgres.Result, format string) error {
 	for _, row := range r.Rows {
 		if len(row) != len(r.Columns) {
-			return errors.New("wrong number of result columns")
+			return errRowWidth
 		}
 	}
 	if format == "jsonl" {
@@ -122,17 +127,17 @@ func exportJSONL(w io.Writer, r postgres.Result) error {
 	seen := map[string]bool{}
 	for _, c := range r.Columns {
 		if seen[c.Name] {
-			return errors.New("duplicate column names. Add aliases before JSON export")
+			return errDuplicateColumns
 		}
 		seen[c.Name] = true
 	}
-	enc := json.NewEncoder(w)
+	enc := jsontext.NewEncoder(w)
 	for _, row := range r.Rows {
 		item := make(map[string]*string, len(row))
 		for i, v := range row {
 			item[r.Columns[i].Name] = v
 		}
-		if err := enc.Encode(item); err != nil {
+		if err := json.MarshalEncode(enc, item, json.Deterministic(true)); err != nil {
 			return err
 		}
 	}
@@ -183,21 +188,22 @@ func safeCell(s string) string {
 	return s
 }
 
+// ImportCSV previews a local file and appends approved rows in one transaction.
 func (a *App) ImportCSV(token string, obj postgres.Relation) (string, error) {
 	if _, err := a.importTarget(token); err != nil {
 		return "", err
 	}
-	path, err := wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{Title: "Append CSV rows", Filters: []wr.FileFilter{{DisplayName: "CSV files", Pattern: "*.csv"}}})
+	path, err := a.dialogs.openCSV()
 	if err != nil || path == "" {
 		return "", err
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // The user picked this path in a native dialog. Follow symlinks.
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	return a.importCSV(token, file, obj, func(message string) bool {
-		ok, _ := confirm(a.ctx, "Append CSV rows?", message)
+		ok, _ := a.dialogs.confirm("Append CSV rows?", message)
 		return ok
 	})
 }
@@ -205,13 +211,14 @@ func (a *App) ImportCSV(token string, obj postgres.Relation) (string, error) {
 func (a *App) importTarget(token string) (profiles.Target, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if token == "" || token != a.token {
-		return profiles.Target{}, errors.New("connection changed. Reconnect explicitly")
+	w := a.workspaces[token]
+	if w == nil {
+		return profiles.Target{}, errStaleConnection
 	}
-	if a.target.Guard {
-		return profiles.Target{}, errors.New("write guard blocks imports")
+	if w.target.Guard {
+		return profiles.Target{}, errGuardedImport
 	}
-	return a.target, nil
+	return w.target, nil
 }
 
 func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, approve func(string) bool) (string, error) {
@@ -220,7 +227,7 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 		return "", err
 	}
 	if obj.Kind != "r" && obj.Kind != "p" {
-		return "", errors.New("select a writable table")
+		return "", errTableRequired
 	}
 	input := bufio.NewReader(file)
 	if bom, _ := input.Peek(3); string(bom) == "\ufeff" {
@@ -234,7 +241,7 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 	fields, params := make([]string, len(names)), make([]string, len(names))
 	for i, name := range names {
 		if name == "" || strings.ContainsRune(name, 0) {
-			return "", errors.New("invalid column name")
+			return "", errColumnName
 		}
 		fields[i] = pgx.Identifier{name}.Sanitize()
 		params[i] = fmt.Sprintf("$%d", i+1)
@@ -248,7 +255,7 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 	if len(sample) > 300 {
 		sample = sample[:300] + "…"
 	}
-	if !approve("Append to " + connection.Database + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. Empty fields are empty strings. The entire import is one transaction.") {
+	if !approve(fmt.Sprintf("Append to %s @ %s:%d / %s / ", connection.Username, connection.Host, connection.Port, connection.Database) + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. Empty fields are empty strings. The entire import is one transaction.") {
 		return "", nil
 	}
 	// Lease only after the dialogs. The query timeout applies to each batch of rows, not the whole file.
@@ -259,9 +266,9 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 	defer done()
 	c := s.conn
 	bounded := func(run func(context.Context) error) error {
-		ctx, stop := context.WithTimeout(ctx, connection.QueryTimeout())
+		batchCtx, stop := context.WithTimeout(ctx, connection.QueryTimeout())
 		defer stop()
-		return run(ctx)
+		return run(batchCtx)
 	}
 	var tx pgx.Tx
 	err = bounded(func(ctx context.Context) (e error) {
@@ -271,7 +278,14 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(context.Background())
+	defer func() {
+		// Rollback must still work when the import was cancelled.
+		clean, stop := context.WithTimeout(context.WithoutCancel(ctx), connection.QueryTimeout())
+		defer stop()
+		if rollbackErr := tx.Rollback(clean); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			postgres.Close(ctx, c)
+		}
+	}()
 	sql := "INSERT INTO " + target + " (" + strings.Join(fields, ",") + ") VALUES (" + strings.Join(params, ",") + ")"
 	batch := &pgconn.Batch{}
 	count, pending, size := 0, 0, 0
@@ -279,7 +293,7 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 		if pending == 0 {
 			return nil
 		}
-		err := bounded(func(ctx context.Context) error {
+		sendErr := bounded(func(ctx context.Context) error {
 			results := c.PgConn().ExecBatch(ctx, batch)
 			for results.NextResult() {
 				if _, e := results.ResultReader().Close(); e == nil {
@@ -289,9 +303,9 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 			return results.Close()
 		})
 		batch, pending, size = &pgconn.Batch{}, 0, 0
-		if err != nil {
+		if sendErr != nil {
 			// The server skips the rest of a batch after an error, so count stops before the bad row.
-			return fmt.Errorf("data row %d: %w", count+1, err)
+			return fmt.Errorf("data row %d: %w", count+1, sendErr)
 		}
 		return nil
 	}

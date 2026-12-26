@@ -1,0 +1,293 @@
+// Starts the real Rilo backend and a disposable PostgreSQL for the UI tests.
+import { test as base, expect } from '@playwright/test'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(fileURLToPath(import.meta.url), '../../..')
+const url = 'http://127.0.0.1:34190'
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+function engine() {
+  for (const name of ['podman', 'docker']) {
+    try {
+      execFileSync(name, ['info'], { stdio: 'ignore' })
+      return name
+    } catch {}
+  }
+  throw Error('Start Podman or Docker, or set RILO_TEST_PORT to a disposable PostgreSQL.')
+}
+
+async function container(id = 'rilo-ui-test') {
+  const cli = engine()
+  const password = 'rilo-disposable'
+  const remove = () => execFileSync(cli, ['rm', '-f', id], { stdio: 'ignore' })
+  try {
+    // An interrupted run leaves its container behind.
+    remove()
+  } catch {}
+  execFileSync(
+    cli,
+    [
+      'run',
+      '-d',
+      '--name',
+      id,
+      '-e',
+      'POSTGRES_PASSWORD=' + password,
+      'docker.io/library/postgres:18-alpine',
+    ],
+    { stdio: ['ignore', 'ignore', 'inherit'] },
+  )
+  try {
+    // The image trusts container loopback, so connect to its own address to require the password.
+    const ip = execFileSync(cli, ['exec', id, 'hostname', '-i'], { encoding: 'utf8' })
+      .trim()
+      .split(' ')[0]
+    await expect(() =>
+      execFileSync(cli, ['exec', id, 'pg_isready', '-h', ip], { stdio: 'ignore' }),
+    ).toPass({ timeout: 60_000, intervals: [500] })
+    // Published ports are unreachable from Windows on some Podman setups. Tunnel through exec instead.
+    const tunnel = createServer((socket) => {
+      const nc = spawn(cli, ['exec', '-i', id, 'nc', ip, '5432'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      socket.pipe(nc.stdin)
+      nc.stdout.pipe(socket)
+      nc.on('close', () => socket.destroy())
+      nc.stdin.on('error', () => {})
+      socket.on('error', () => {})
+      socket.on('close', () => nc.kill())
+    })
+    await new Promise((done) => tunnel.listen(0, '127.0.0.1', done))
+    return {
+      port: tunnel.address().port,
+      password,
+      sh: (script, input) => execFileSync(cli, ['exec', '-i', id, 'sh', '-c', script], { input }),
+      stop: () => (tunnel.close(), remove()),
+    }
+  } catch (err) {
+    remove()
+    throw err
+  }
+}
+
+// A second server that accepts only TLS, with a certificate no system trusts.
+async function tlsContainer() {
+  const db = await container('rilo-ui-test-tls')
+  const dir = mkdtempSync(join(tmpdir(), 'rilo-ui-cert-'))
+  const stop = () => (db.stop(), rmSync(dir, { recursive: true, force: true }))
+  try {
+    const goroot = execFileSync('go', ['env', 'GOROOT'], { encoding: 'utf8' }).trim()
+    const generate = join(goroot, 'src/crypto/tls/generate_cert.go')
+    execFileSync('go', ['run', generate, '--host', '127.0.0.1', '--ca'], {
+      cwd: dir,
+      stdio: 'ignore',
+    })
+    for (const [from, to] of [
+      ['cert.pem', 'server.crt'],
+      ['key.pem', 'server.key'],
+    ])
+      db.sh(
+        `cat > $PGDATA/${to} && chown postgres $PGDATA/${to} && chmod 600 $PGDATA/${to}`,
+        readFileSync(join(dir, from)),
+      )
+    db.sh(
+      `sed -i 's/^host all all all/hostssl all all all/' $PGDATA/pg_hba.conf
+       grep -q '^hostssl all all all' $PGDATA/pg_hba.conf
+       echo 'ssl = on' >> $PGDATA/postgresql.conf
+       kill -HUP 1`,
+    )
+    // The reload is asynchronous.
+    await sleep(1000)
+    return { port: db.port, password: db.password, ca: join(dir, 'cert.pem'), stop }
+  } catch (err) {
+    stop()
+    throw err
+  }
+}
+
+export const test = base.extend({
+  // Started only for the tests that ask for it.
+  tlsServer: [
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
+    async ({}, use) => {
+      const db = await tlsContainer()
+      await use(db)
+      db.stop()
+    },
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  // One database per run: RILO_TEST_PORT names an existing one, otherwise start a container.
+  server: [
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
+    async ({}, use) => {
+      const { RILO_TEST_PORT: port, RILO_TEST_PASSWORD: password = '' } = process.env
+      const db = port ? { port: Number(port), password, stop() {} } : await container()
+      await use(db)
+      db.stop()
+    },
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  // A fresh Rilo per test. Profiles, drafts and WebView2 data stay in a temporary folder.
+  rilo: [
+    async ({ page, server }, use) => {
+      const dir = mkdtempSync(join(tmpdir(), 'rilo-ui-'))
+      let child
+      const rilo = {
+        server,
+        dir,
+        profiles: join(dir, 'profiles'),
+        // Answers the next native file or folder dialog. See internal/app/dialogs_dev.go.
+        pick: (path) => writeFileSync(join(dir, 'dialog'), path),
+        asked: () => readFileSync(join(dir, 'dialog.asked'), 'utf8'),
+        async start() {
+          child = spawn(join(root, 'build/ui-test/Rilo.exe'), {
+            env: {
+              ...process.env,
+              RILO_DATA_DIR: dir,
+              RILO_TEST_DIALOG: join(dir, 'dialog'),
+              APPDATA: join(dir, 'webview'),
+              devserver: '127.0.0.1:34190',
+              assetdir: join(root, 'frontend/dist'),
+            },
+            stdio: 'ignore',
+            // Edge runs the tests headless. Keep Rilo's own window hidden too.
+            windowsHide: !process.env.RILO_SHOW_WINDOW,
+          })
+          for (let i = 0; ; i++) {
+            if (child.exitCode !== null)
+              throw Error('Rilo exited at startup. Another UI test run may still be open.')
+            try {
+              await fetch(url)
+              break
+            } catch (err) {
+              if (i === 100) throw err
+              await sleep(100)
+            }
+          }
+          await page.goto(url)
+          await expect(page.locator('#databases button').first()).toBeVisible()
+        },
+        exited: () => new Promise((done) => child.once('exit', done)),
+        // Closes the way a user does, so Rilo flushes the drafts first.
+        async quit() {
+          // Wails handles messages in parallel. Let the last edit reach the backend, as it would for a person.
+          await sleep(250)
+          const exited = rilo.exited()
+          await page.evaluate(() => window.runtime.Quit())
+          await exited
+        },
+      }
+      try {
+        await rilo.start()
+        await use(rilo)
+      } finally {
+        // Remembered passwords live in the real OS vault, so remove the ones this test saved.
+        if (child.exitCode === null) {
+          const saved = await page.evaluate(() => window.go.app.App.Profiles()).catch(() => [])
+          for (const p of saved.filter((p) => p.Remember))
+            try {
+              execFileSync('cmdkey', ['/delete:Rilo:' + p.ID], { stdio: 'ignore' })
+            } catch {}
+          // End WebView2 too. It keeps files in the temporary folder open.
+          execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
+        }
+        await page.goto('about:blank')
+        // After a normal quit, WebView2 still writes files for a moment. Node's own retries miss new ones.
+        await expect(() => rmSync(dir, { recursive: true, force: true })).toPass({
+          timeout: 15_000,
+          intervals: [250],
+        })
+      }
+    },
+    { auto: true },
+  ],
+})
+
+// Recreates the rilo_ui schema through Rilo's own backend, so no psql is needed.
+export async function seed(page, { server: { port, password } }) {
+  const error = await page.evaluate(
+    async ([port, password, sql]) => {
+      const api = window.go.app.App
+      const p = await api.NewProfile()
+      Object.assign(p, {
+        Host: '127.0.0.1',
+        Port: port,
+        Username: 'postgres',
+        TLS: false,
+        Guard: false,
+      })
+      const c = await api.Connect(p, password, '')
+      const out = await api.Run(c.Token, 'seed', '1', sql)
+      await api.Disconnect(c.Token)
+      return out.Error
+    },
+    [
+      port,
+      password,
+      `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
+CREATE SCHEMA rilo_ui;
+CREATE TABLE rilo_ui.items (id int PRIMARY KEY, name text NOT NULL, note text);
+CREATE INDEX items_name ON rilo_ui.items (name);
+INSERT INTO rilo_ui.items VALUES (1, 'bolt', NULL), (2, 'nut', ''), (3, 'gear', '=1+1');
+CREATE VIEW rilo_ui.items_view AS SELECT id, name FROM rilo_ui.items;
+CREATE MATERIALIZED VIEW rilo_ui.items_mv AS SELECT count(*) AS total FROM rilo_ui.items;`,
+    ],
+  )
+  if (error) throw Error(error)
+}
+
+/** Fills the new connection form and leaves it open. */
+export async function fillConnection(page, { server }, o = {}) {
+  await page.getByRole('button', { name: 'New connection', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'New connection' })
+  await form.getByLabel('Host').fill('127.0.0.1')
+  await form.getByLabel('Port').fill(String(o.port ?? server.port))
+  await form.getByLabel('Database').fill(o.database ?? 'postgres')
+  await form.getByLabel('Username').fill('postgres')
+  await form.locator('#password').fill(o.password ?? server.password)
+  await form.getByLabel('Alias (optional)').fill(o.alias ?? '')
+  await form.getByLabel('Environment (optional)').selectOption(o.environment ?? '')
+  await form.getByLabel('Use TLS').setChecked(o.tls ?? false)
+  if (o.environment !== 'Prod')
+    await form.getByLabel('Read-only mode').setChecked(o.readOnly ?? false)
+  await form.getByLabel('Remember password in OS vault').setChecked(o.remember ?? false)
+  return form
+}
+
+export async function connect(page, rilo, o) {
+  const form = await fillConnection(page, rilo, o)
+  await form.getByRole('button', { name: 'Save & connect' }).click()
+  await expect(page.locator('#modal')).toBeHidden()
+  await expect(page.locator('#status')).toContainText('PostgreSQL')
+}
+
+/** Replaces the SQL in the open tab. The cursor ends at the end of the text. */
+export async function write(page, sql) {
+  const editor = page.getByRole('textbox', { name: 'SQL editor' })
+  await editor.click()
+  await editor.press('Control+a')
+  await page.keyboard.insertText(sql)
+}
+
+/** Runs the statement at the cursor and waits for its result. */
+export async function run(page, sql) {
+  if (sql) await write(page, sql)
+  await page.keyboard.press('Control+Enter')
+  await expect(page.locator('#count')).toHaveText(/\d+ ms/)
+  await expect(page.locator('#scope')).not.toHaveText('Running…')
+}
+
+/** Grid contents without the row numbers. */
+export const rows = (page) =>
+  page
+    .locator('#grid tbody tr')
+    .evaluateAll((list) => list.map((tr) => [...tr.cells].slice(1).map((c) => c.textContent)))
+
+export const tab = (page, name) => page.locator('#tabs .tab').filter({ hasText: name })
+
+export { expect }

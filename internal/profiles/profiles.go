@@ -1,14 +1,14 @@
+// Package profiles manages connection settings and OS vault credentials.
 package profiles
 
 import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/netip"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +19,30 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
+var (
+	errInvalidID        = errors.New("invalid connection ID")
+	errRequiredFields   = errors.New("enter a host, database and username")
+	errEndpoint         = errors.New("use a hostname or IP address and a valid port")
+	errProductionGuard  = errors.New("production connections require read-only mode")
+	errEnvironment      = errors.New("choose Local, Test, Prod or leave the environment blank")
+	errIdleTimeout      = errors.New("idle_timeout_minutes must be between 0 and 1440")
+	errTimeoutRange     = errors.New("connect timeout must be 1–60 seconds and query timeout 1–3600 seconds")
+	errApplicationName  = errors.New("invalid application name")
+	errSearchPath       = errors.New("invalid search path")
+	errCAFile           = errors.New("ca_file requires an absolute path")
+	errPassword         = errors.New("invalid password")
+	errPasswordRequired = errors.New("enter the password for this target or turn off Remember")
+	errDeletePassword   = errors.New("could not delete the saved password from the OS vault")
+	errDuplicateAlias   = errors.New("connection name already in use. Enter a different alias")
+	errInvalidAlias     = errors.New("invalid connection alias")
+	errVaultUnavailable = errors.New("OS vault unavailable")
+	errSavePassword     = errors.New("could not save password. Turn off Remember to continue")
+	errProfileNotFound  = errors.New("profile not found")
+	errInvalidTOML      = errors.New("invalid TOML")
+	errInvalidSettings  = errors.New("check for unknown or invalid settings")
+)
+
+// Profile holds connection settings that can be stored outside the credential vault.
 type Profile struct {
 	ID          string
 	Alias       string
@@ -32,7 +56,9 @@ type Profile struct {
 	Remember    bool
 }
 
+// Options contains the settings accepted in a profile’s advanced TOML file.
 type Options struct {
+	IdleMinutes    int    `toml:"idle_timeout_minutes"`
 	ConnectSeconds int    `toml:"connect_timeout_seconds"`
 	QuerySeconds   int    `toml:"query_timeout_seconds"`
 	CAFile         string `toml:"ca_file"`
@@ -42,6 +68,7 @@ type Options struct {
 	} `toml:"postgres"`
 }
 
+// Target is a resolved connection, including secrets. Keep it in the Go backend.
 type Target struct {
 	Profile
 	Options
@@ -49,9 +76,13 @@ type Target struct {
 	Password string
 }
 
+// ConnectTimeout bounds connection establishment and identity verification.
 func (t Target) ConnectTimeout() time.Duration { return time.Duration(t.ConnectSeconds) * time.Second }
-func (t Target) QueryTimeout() time.Duration   { return time.Duration(t.QuerySeconds) * time.Second }
 
+// QueryTimeout bounds one query or one CSV import batch.
+func (t Target) QueryTimeout() time.Duration { return time.Duration(t.QuerySeconds) * time.Second }
+
+// New creates a profile with TLS and write protection enabled.
 func New() Profile {
 	return Profile{ID: rand.Text(), Port: 5432, Database: "postgres", TLS: true, Guard: true}
 }
@@ -61,43 +92,56 @@ func validID(id string) bool {
 		return false
 	}
 	for _, r := range id {
-		if !(r >= 'A' && r <= 'Z' || r >= '2' && r <= '7') {
+		if (r < 'A' || r > 'Z') && (r < '2' || r > '7') {
 			return false
 		}
 	}
 	return true
 }
 
+func (p Profile) name() string {
+	if alias := strings.TrimSpace(p.Alias); alias != "" {
+		return alias
+	}
+	name := p.Database + " @ " + p.Host
+	if p.Environment != "" {
+		return p.Environment + " · " + name
+	}
+	return name
+}
+
+// Validate checks the endpoint and enforces the environment’s connection policy.
 func (p Profile) Validate() error {
 	if !validID(p.ID) {
-		return errors.New("invalid connection ID")
+		return errInvalidID
 	}
-	for _, v := range []string{p.Host, p.Database, p.Username, p.Alias} {
+	if strings.ContainsAny(p.Alias, "\x00\n\r") {
+		return errInvalidAlias
+	}
+	for _, v := range []string{p.Host, p.Database, p.Username} {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\n\r") {
-			return errors.New("enter an alias, host, database and username")
+			return errRequiredFields
 		}
 	}
 	if p.Port == 0 || strings.ContainsAny(p.Host, " /\\,\t@?#") {
-		return errors.New("use a hostname or IP address and a valid port")
+		return errEndpoint
 	}
 	switch p.Environment {
-	case "Local", "Test":
+	case "", "Local", "Test":
 	case "Prod":
 		if !p.Guard {
-			return errors.New("production connections require the write guard")
+			return errProductionGuard
 		}
 	default:
-		return errors.New("choose Local, Test or Prod")
-	}
-	ip, _ := netip.ParseAddr(p.Host)
-	if !p.TLS && (p.Environment != "Local" || !ip.IsLoopback()) {
-		return errors.New("plaintext requires Local and a loopback IP such as 127.0.0.1")
+		return errEnvironment
 	}
 	return nil
 }
 
+// Store persists profiles under Dir and keeps remembered passwords in the OS vault.
 type Store struct{ Dir string }
 
+// List reads saved profiles without resolving their passwords.
 func (s Store) List() ([]Profile, error) {
 	data, err := os.ReadFile(filepath.Join(s.Dir, "profiles.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -117,26 +161,34 @@ func (s Store) write(list []Profile) error {
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.Dir, "profiles-*.tmp")
+	return WriteFile(filepath.Join(s.Dir, "profiles.json"), func(w io.Writer) error { return json.MarshalWrite(w, list) })
+}
+
+// WriteFile replaces path only after the new contents are complete.
+func WriteFile(path string, write func(io.Writer) error) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".rilo-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(list)
+	defer func() { _ = os.Remove(file.Name()) }()
+	err = write(file)
 	if err == nil {
-		err = f.Sync()
+		// Without this, a power loss after the rename could leave an empty file.
+		err = file.Sync()
 	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
+	if e := file.Close(); err == nil {
+		err = e
 	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(s.Dir, "profiles.json"))
+	return os.Rename(file.Name(), path)
 }
 
 const template = `connect_timeout_seconds = 8
 query_timeout_seconds = 60
+# Set to 0 to keep idle connections open.
+idle_timeout_minutes = 30
 # ca_file = "/path/to/your-ca.pem"
 
 [postgres]
@@ -144,15 +196,21 @@ application_name = "Rilo"
 # search_path = ["public", "billing"]
 `
 
+// Advanced creates the TOML template on first use and returns its path.
 func (s Store) Advanced(id string) (string, error) {
 	if !validID(id) {
-		return "", errors.New("invalid connection ID")
+		return "", errInvalidID
 	}
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return "", err
 	}
 	path := filepath.Join(s.Dir, id+".toml")
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	f, e := root.OpenFile(id+".toml", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if errors.Is(e, os.ErrExist) {
 		return path, nil
 	}
@@ -176,32 +234,34 @@ func (s Store) resolve(p Profile) (Target, error) {
 		return t, err
 	}
 	path := filepath.Join(s.Dir, p.ID+".toml")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return t, err
 	}
-	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&t.Options); err != nil {
-		var parse *toml.DecodeError
-		if errors.As(err, &parse) {
+	if err = toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&t.Options); err != nil {
+		if parse, ok := errors.AsType[*toml.DecodeError](err); ok {
 			line, _ := parse.Position()
-			return t, fmt.Errorf("%s line %d: invalid TOML", path, line)
+			return t, fmt.Errorf("%s line %d: %w", path, line, errInvalidTOML)
 		}
-		return t, fmt.Errorf("%s: check for unknown or invalid settings", path)
+		return t, fmt.Errorf("%s: %w", path, errInvalidSettings)
+	}
+	if t.IdleMinutes < 0 || t.IdleMinutes > 1440 {
+		return t, errIdleTimeout
 	}
 	if t.ConnectSeconds < 1 || t.ConnectSeconds > 60 || t.QuerySeconds < 1 || t.QuerySeconds > 3600 {
-		return t, errors.New("connect timeout must be 1–60 seconds and query timeout 1–3600 seconds")
+		return t, errTimeoutRange
 	}
 	if strings.ContainsRune(t.Postgres.Application, 0) {
-		return t, errors.New("invalid application name")
+		return t, errApplicationName
 	}
 	for _, part := range t.Postgres.SearchPath {
 		if part == "" || strings.ContainsRune(part, 0) {
-			return t, errors.New("invalid search path")
+			return t, errSearchPath
 		}
 	}
-	if t.CAFile != "" {
-		if !t.TLS || !filepath.IsAbs(t.CAFile) {
-			return t, errors.New("ca_file requires TLS and an absolute path")
+	if t.TLS && t.CAFile != "" {
+		if !filepath.IsAbs(t.CAFile) {
+			return t, errCAFile
 		}
 		t.CA, err = os.ReadFile(t.CAFile)
 		if err != nil {
@@ -211,6 +271,7 @@ func (s Store) resolve(p Profile) (Target, error) {
 	return t, nil
 }
 
+// SearchPath quotes each schema name for the PostgreSQL search_path parameter.
 func (t Target) SearchPath() string {
 	names := make([]string, len(t.Postgres.SearchPath))
 	for i, s := range t.Postgres.SearchPath {
@@ -220,27 +281,39 @@ func (t Target) SearchPath() string {
 }
 
 // Keep the approved identity inside the vault, separate from editable profiles.
-type secret struct{ Binding, Password string }
-
-func (t Target) binding() string {
-	digest := sha256.Sum256(t.CA)
-	data, _ := json.Marshal([]any{t.ID, t.Host, t.Port, t.Database, t.Username, t.Environment, t.TLS, hex.EncodeToString(digest[:])})
-	return string(data)
+type secret struct {
+	Binding  credentialTarget
+	Password string
 }
 
+type credentialTarget struct {
+	ID, Host, Database, Username, Environment string
+	Port                                      uint16
+	TLS                                       bool
+	CAHash                                    [sha256.Size]byte
+}
+
+func (t Target) binding() credentialTarget {
+	return credentialTarget{
+		ID: t.ID, Host: t.Host, Port: t.Port, Database: t.Database,
+		Username: t.Username, Environment: t.Environment, TLS: t.TLS, CAHash: sha256.Sum256(t.CA),
+	}
+}
+
+// Resolve validates the profile and retrieves a password only for an approved target.
 func (s Store) Resolve(p Profile, password string) (Target, error) {
 	t, err := s.resolve(p)
 	if err != nil {
 		return t, err
 	}
 	if strings.ContainsRune(password, 0) {
-		return t, errors.New("invalid password")
+		return t, errPassword
 	}
 	if p.Remember && password == "" {
 		raw, e := keyring.Get("Rilo", p.ID)
 		var saved secret
 		if e != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved.Binding != t.binding() {
-			return t, errors.New("enter the password for this target or turn off Remember")
+			return t, errPasswordRequired
 		}
 		password = saved.Password
 	}
@@ -251,11 +324,12 @@ func (s Store) Resolve(p Profile, password string) (Target, error) {
 func forget(id string) error {
 	err := keyring.Delete("Rilo", id)
 	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return errors.New("could not delete the saved password from the OS vault")
+		return errDeletePassword
 	}
 	return nil
 }
 
+// Save updates a profile and its optional vault entry together.
 func (s Store) Save(p Profile, password string) error {
 	t, err := s.Resolve(p, password)
 	if err != nil {
@@ -269,14 +343,14 @@ func (s Store) Save(p Profile, password string) error {
 	for i, v := range list {
 		if v.ID == p.ID {
 			index = i
-		} else if strings.EqualFold(strings.TrimSpace(v.Alias), strings.TrimSpace(p.Alias)) {
-			return errors.New("choose a unique alias")
+		} else if strings.EqualFold(v.name(), p.name()) {
+			return errDuplicateAlias
 		}
 	}
 
 	var change *secret
 	if p.Remember && password != "" {
-		change = &secret{t.binding(), t.Password}
+		change = &secret{Binding: t.binding(), Password: t.Password}
 	}
 	wasRemembered := index >= 0 && list[index].Remember
 	if index < 0 {
@@ -295,16 +369,19 @@ func (s Store) updateSecret(id string, next *secret, list []Profile) error {
 	old, err := keyring.Get("Rilo", id)
 	missing := errors.Is(err, keyring.ErrNotFound)
 	if err != nil && !missing {
-		return errors.New("OS vault unavailable")
+		return errVaultUnavailable
 	}
 	if next == nil {
 		if err := forget(id); err != nil {
 			return err
 		}
 	} else {
-		data, _ := json.Marshal(next)
+		data, marshalErr := json.Marshal(next)
+		if marshalErr != nil {
+			return errPassword
+		}
 		if err := keyring.Set("Rilo", id, string(data)); err != nil {
-			return errors.New("could not save password. Turn off Remember to continue")
+			return errSavePassword
 		}
 	}
 	if err := s.write(list); err != nil {
@@ -322,9 +399,10 @@ func (s Store) updateSecret(id string, next *secret, list []Profile) error {
 	return nil
 }
 
+// Delete removes a profile and its stored password, retaining hand-edited TOML.
 func (s Store) Delete(id string) error {
 	if !validID(id) {
-		return errors.New("invalid connection ID")
+		return errInvalidID
 	}
 	list, err := s.List()
 	if err != nil {
@@ -340,5 +418,5 @@ func (s Store) Delete(id string) error {
 			return s.write(list)
 		}
 	}
-	return errors.New("profile not found")
+	return errProfileNotFound
 }

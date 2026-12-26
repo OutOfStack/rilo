@@ -54,3 +54,29 @@ window.onunhandledrejection = (e) => {
   if (!modal.open) show('Request failed', '')
   $('body').append(msg)
 }
+
+const split = $('resultSplit')
+function resizeResults(percent: number) {
+  const height = Math.max(20, Math.min(80, percent))
+  const style = split.parentElement!.style
+  style.setProperty('--sql-height', 100 - height + 'fr')
+  style.setProperty('--results-height', height + 'fr')
+  split.setAttribute('aria-valuenow', String(Math.round(height)))
+}
+split.onpointerdown = (e) => {
+  if (e.button !== 0 || !e.isPrimary) return
+  split.setPointerCapture(e.pointerId)
+  const start = $('grid').getBoundingClientRect().height
+  const total = start + $('editor').getBoundingClientRect().height
+  split.onpointermove = (move) => {
+    if (move.pointerId === e.pointerId)
+      resizeResults(((start + e.clientY - move.clientY) * 100) / total)
+  }
+}
+split.onlostpointercapture = () => (split.onpointermove = null)
+split.onkeydown = (e) => {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+  e.preventDefault()
+  resizeResults(Number(split.getAttribute('aria-valuenow')) + (e.key === 'ArrowUp' ? 5 : -5))
+}
+split.ondblclick = () => resizeResults(60)

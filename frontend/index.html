@@ -12,18 +12,26 @@
   <main>
     <header>
       <button id="profile">
-        <i data-i="db"></i><b id="alias">Connect</b><span id="database" class="muted"></span
+        <span id="engine"></span><b id="alias">Connect</b><span id="database" class="muted"></span
         ><i data-i="down"></i>
       </button>
       <span id="environment" class="tag" hidden></span>
       <span id="guard" class="row guard"></span>
+      <button id="reconnect" class="outline" hidden>Reconnect</button>
       <span class="push"></span><i class="sep"></i>
       <button id="activity" disabled><i data-i="activity"></i>Activity</button>
-      <button id="settings" aria-label="Manage connections" title="Manage connections">
+      <button id="settings" aria-label="Settings" title="Settings">
         <i data-i="settings"></i>
       </button>
     </header>
     <aside>
+      <div class="asidehead row">
+        <span class="label">Databases</span>
+        <button id="addProfile" class="push" title="New connection" aria-label="New connection">
+          <i data-i="plus"></i>
+        </button>
+      </div>
+      <nav id="databases" aria-label="Saved databases"></nav>
       <div class="asidehead row">
         <span class="label">Objects</span
         ><button
@@ -75,6 +83,18 @@
         ><button id="rollback" hidden>Rollback</button>
       </div>
       <div class="editor" id="editor"></div>
+      <div
+        id="resultSplit"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Results height"
+        aria-controls="grid"
+        aria-valuemin="20"
+        aria-valuemax="80"
+        aria-valuenow="60"
+        tabindex="0"
+        title="Drag to resize results · Double-click to reset"
+      ></div>
       <div class="resultbar">
         <strong>Results</strong
         ><select id="sets" aria-label="Statement result" hidden></select
@@ -86,8 +106,8 @@
     </article>
     <footer>
       <span class="dot" id="dot"></span><span id="status">Disconnected</span
-      ><span class="push" id="position"></span><i class="sep"></i
-      ><button id="guide">Show usage guide</button>
+      ><span class="push" id="saveState" role="status"></span><span id="position"></span
+      ><i class="sep"></i><button id="guide">Show usage guide</button>
     </footer>
   </main>
   <div id="actions" popover>

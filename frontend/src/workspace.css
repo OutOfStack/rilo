@@ -226,6 +226,58 @@ aside {
   color: var(--sub);
   font-weight: 650;
 }
+#databases {
+  overflow: auto;
+  max-height: 36%;
+  padding: 0 6px 6px;
+  border-bottom: 1px solid var(--line);
+}
+#databases button {
+  width: 100%;
+  padding: 5px 7px;
+  justify-content: flex-start;
+  font-weight: 400;
+  font-size: 13px;
+}
+#databases svg {
+  color: var(--sub);
+  width: 15px;
+}
+.pg {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 23px;
+  height: 17px;
+  border: 1px solid #8195ac;
+  border-radius: 4px;
+  color: #42617f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+.pg.live {
+  background: #336791;
+  border-color: #336791;
+  color: white;
+}
+#databases .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#databases [aria-current='true'] {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 2px 0 var(--focus);
+}
+#databases .tag {
+  margin-left: auto;
+}
+#addProfile {
+  padding: 4px 6px;
+}
 .search {
   border: 1px solid #d5dae5;
   background: white;
@@ -321,7 +373,10 @@ article {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 34px 40px minmax(176px, 33%) 35px 1fr;
+  grid-template-rows: 34px 40px minmax(0, var(--sql-height, 40fr)) 7px 35px minmax(
+      0,
+      var(--results-height, 60fr)
+    );
 }
 #tabs {
   display: flex;
@@ -338,6 +393,12 @@ article {
   gap: 2px;
   color: var(--sub);
   font-size: 13px;
+}
+#tabs .offline button:first-child {
+  font-style: italic;
+}
+#tabs .offline svg {
+  opacity: 0.6;
 }
 #tabs .tab.active {
   box-shadow: inset 0 2px var(--focus);
@@ -430,21 +491,43 @@ article {
 .cm-editor .cm-content {
   padding-top: 10px;
 }
+/* CodeMirror draws selections behind the active line. */
 .cm-editor .cm-activeLine,
 .cm-editor .cm-activeLineGutter {
-  background: #f5f7fc;
+  background: #365ab00d;
 }
 .cm-editor .cm-range {
   box-shadow: inset 2px 0 var(--focus);
 }
-.cm-editor.cm-focused .cm-selectionBackground,
 .cm-editor .cm-selectionBackground {
-  background: #dce6ff !important;
+  background: #d5e0f7 !important;
+}
+.cm-editor.cm-focused .cm-selectionBackground {
+  background: #abcaff !important;
+}
+#resultSplit {
+  display: grid;
+  place-items: center;
+  cursor: row-resize;
+  touch-action: none;
+  background: var(--pale);
+}
+#resultSplit::after {
+  content: '';
+  width: 32px;
+  height: 2px;
+  border-radius: 1px;
+  background: #98a6bf;
+}
+#resultSplit:is(:hover, :focus-visible, :active) {
+  background: var(--selected);
+}
+#resultSplit:is(:hover, :focus-visible, :active)::after {
+  background: var(--focus);
 }
 .resultbar {
   border-top: 1px solid #cdd5e3;
   border-bottom: 1px solid var(--line);
-  box-shadow: 0 -3px 0 var(--pale);
   gap: 8px;
 }
 .resultbar strong {
@@ -663,15 +746,24 @@ dialog::backdrop {
   border: 1px solid var(--line);
   border-radius: 4px;
 }
-#environment.prod,
+.tag.prod,
 .error,
 #cancel {
   color: #942c35;
   background: #fff0f0;
 }
-#environment.local {
+.tag.local {
   color: var(--keyword);
   background: var(--selected);
+}
+#reconnect {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+#folderPath {
+  padding: 8px 10px;
+  background: var(--pale);
+  font-family: var(--mono);
 }
 #guard {
   font-size: 12px;

@@ -8,12 +8,14 @@ import * as api from '../wailsjs/go/app/App'
 import type { postgres } from '../wailsjs/go/models'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 import { scope } from './scope'
-import { connections } from './connections'
+import { changed, discard, settings } from './drafts'
+import { connections, shortName, targetOf } from './connections'
 import { catalog } from './catalog'
 import { table } from './results'
 
 interface Tab {
   id: string
+  profileID: string
   title: string
   state: EditorState
   running?: string
@@ -27,6 +29,7 @@ let token = '',
 let nextRun = 0
 let current: Tab
 let tabs: Tab[] = []
+const recent = new Map<string, Tab>()
 const sets = $('sets') as HTMLSelectElement
 const editor = new EditorView({ parent: $('editor') })
 
@@ -54,7 +57,6 @@ const extensions = [
     ]),
   ),
   sql({ dialect: PostgreSQL }),
-  placeholder('Write SQL here…'),
   EditorView.contentAttributes.of({ 'aria-label': 'SQL editor' }),
   EditorView.decorations.compute(['doc', 'selection'], (state) => {
     const r = range(state)
@@ -78,56 +80,86 @@ const extensions = [
   EditorView.updateListener.of((u) => {
     if (u.docChanged || u.selectionSet) {
       current.state = u.state
+      if (u.docChanged) changed(current)
       toolbar()
     }
   }),
 ]
 
-function newTab(doc = '', title = '', run = false) {
-  const id = String(++serial)
+function createTab(
+  profileID: string,
+  doc: string,
+  title = '',
+  id = Date.now() + '-' + crypto.getRandomValues(new Uint32Array(1))[0],
+): Tab {
   const state = EditorState.create({
     doc,
-    extensions: [extensions, EditorState.readOnly.of(!token)],
+    extensions: [
+      extensions,
+      profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
+    ],
   })
-  const tab = { id, title: title || 'Query ' + id, state, index: 0 }
+  return { id, profileID, title: title || (profileID ? 'Query ' + ++serial : ''), state, index: 0 }
+}
+function newTab(doc = '', title = '', run = false, profileID = current.profileID) {
+  if (!profileID) return
+  const tab = createTab(profileID, doc, title)
   tabs.push(tab)
+  changed(tab)
   activate(tab)
   if (run) runSelection()
 }
 function activate(tab: Tab) {
   current = tab
+  if (tab.profileID) recent.set(tab.profileID, tab)
   editor.setState(tab.state)
+  selectDatabase()
   renderTabs()
   renderResults()
-  if (token) editor.focus()
+  if (tab.profileID) editor.focus()
 }
 async function closeTab(t: Tab, confirmed = false) {
   if (t.running) return
   if (!confirmed && (t.state.doc.length || t.out?.Tx === 'T' || t.out?.Tx === 'E')) {
     show(
       'Close ' + t.title + '?',
-      '<p>The SQL text and results will be discarded. Open transactions in this tab will roll back.</p><button class="push danger outline" id="discard">Discard and close</button>',
+      '<p>Closing deletes this tab’s autosaved SQL file and results. Any open transaction in this tab will roll back.</p><button class="push danger outline" id="discard">Discard and close</button>',
     )
     $('discard').onclick = () => closeTab(t, true)
     return
   }
-  await api.CloseTab(token, t.id, confirmed)
+  const connection = db.live.get(t.profileID)
+  if (connection) {
+    await api.CloseTab(connection.Token, t.id, confirmed)
+    // The transaction is gone even if deleting the draft fails below.
+    t.out = undefined
+    renderTabs()
+    if (t === current) renderResults()
+  }
+  await discard(t)
+  if (recent.get(t.profileID) === t) recent.delete(t.profileID)
   modal.close()
   tabs = tabs.filter((tab) => tab !== t)
-  if (!tabs.length) newTab()
+  if (!tabs.length) activate(createTab('', ''))
   else if (t === current) activate(tabs[tabs.length - 1])
   else renderTabs()
 }
 function renderTabs() {
   $('tabs').replaceChildren()
-  if (!token) return
+  if (!tabs.length) return
   for (const t of tabs) {
     const tab = document.createElement('div')
     tab.className = 'row tab' + (current === t ? ' active' : '')
+    const p = db.profile(t.profileID)
+    const label = p?.Alias || p?.Database || 'Deleted profile'
+    tab.classList.toggle('offline', !db.live.has(t.profileID))
+    tab.title = p ? targetOf(p) : label
     tab.innerHTML =
       '<button>' +
       icon('code') +
       ' ' +
+      h(label) +
+      ' · ' +
       h(t.title) +
       (t.running ? ' …' : t.out?.Tx === 'T' ? ' · TX' : t.out?.Tx === 'E' ? ' · Failed' : '') +
       '</button><button class="close" aria-label="Close tab">' +
@@ -170,13 +202,16 @@ function toolbar() {
   $('cancel').hidden = !busy
   $('rollback').hidden = blocked || !['E', 'T'].includes(out?.Tx ?? '')
   $('commit').hidden = blocked || out?.Tx !== 'T'
-  $('target').textContent = out?.Closed
-    ? 'Session lost'
-    : out?.Tx === 'E'
-      ? 'Transaction failed'
-      : out?.Tx === 'T'
-        ? 'Transaction open'
-        : target
+  $('target').textContent =
+    !token && current.profileID
+      ? 'Disconnected'
+      : out?.Closed
+        ? 'Session lost'
+        : out?.Tx === 'E'
+          ? 'Transaction failed'
+          : out?.Tx === 'T'
+            ? 'Transaction open'
+            : target
   $('source').textContent = source ? (source.doc === s.doc ? source.label : 'Earlier SQL') : ''
   $('source').hidden = !source
 }
@@ -291,7 +326,9 @@ $('exportData').onclick = () => {
     }
 }
 $('activity').onclick = async () => {
-  const out = await api.Activity(token)
+  const requested = token
+  const out = await api.Activity(requested)
+  if (token !== requested) return
   if (out.Error) throw Error(out.Error)
   show(
     'Activity · ' + $('database').textContent,
@@ -312,40 +349,75 @@ window.addEventListener(
   },
   true,
 )
-function reset() {
-  token = target = ''
-  tabs = []
-  serial = 0
-  $('alias').textContent = 'Connect'
-  $('status').textContent = 'Disconnected'
-  $('database').textContent = $('guard').textContent = ''
-  $('environment').hidden = btn('activity').disabled = true
-  $('dot').className = 'dot off'
-  catalog('', '', true, newTab)
-  newTab()
+function focusProfile(id: string) {
+  const tab = recent.get(id) || tabs.find((t) => t.profileID === id)
+  if (tab) activate(tab)
+  else newTab('SELECT current_database(), current_user;', '', false, id)
 }
-const picker = connections((p, c) => {
-  token = c.Token
-  tabs = []
-  serial = 0
-  target = p.Username + ' @ ' + p.Alias + ' / ' + p.Database
-  $('alias').textContent = p.Alias
-  $('database').textContent = p.Database
-  $('environment').textContent = p.Environment.toUpperCase()
-  $('environment').className = 'tag ' + p.Environment.toLowerCase()
-  $('environment').hidden = btn('activity').disabled = false
-  $('guard').innerHTML = p.Guard ? icon('lock') + 'Write guard' : 'Writes enabled'
+
+function profileChanged(id: string, retargeted = false) {
+  for (const t of tabs) {
+    if (t.profileID !== id) continue
+    // Rows from another database must not appear under the new target.
+    if (retargeted) t.source = undefined
+    if (retargeted || t.out?.Closed) t.out = undefined
+  }
+  if (current?.profileID === id) {
+    selectDatabase()
+    renderResults()
+  }
+  renderTabs()
+}
+const db = connections(focusProfile, profileChanged)
+function selectDatabase() {
+  const id = current.profileID
+  const c = db.live.get(id)
+  const p = db.profile(id)
+  const next = c?.Token || ''
+  if (token !== next || !current.profileID) {
+    token = next
+    catalog(c, p?.Guard ?? true, (sql, title, run) => {
+      if (token === next) newTab(sql, title, run)
+    })
+  }
+  db.select(id)
+  target = p ? p.Username + ' @ ' + (p.Alias || p.Host + ':' + p.Port) + ' / ' + p.Database : ''
+  $('alias').textContent = p ? shortName(p) : 'Connect'
+  $('database').hidden = !p?.Alias
+  $('database').textContent = p?.Database || ''
+  $('environment').textContent = p?.Environment.toUpperCase() || ''
+  $('environment').className = 'tag ' + (p?.Environment.toLowerCase() || '')
+  $('environment').hidden = !p?.Environment
+  btn('activity').disabled = !c
+  btn('reconnect').hidden = !p || !!c
+  $('guard').innerHTML = !c ? '' : p?.Guard ? icon('lock') + 'Read-only' : 'Writes enabled'
   $('status').textContent =
-    'PostgreSQL ' +
-    c.Info.Version +
-    ' · ' +
-    p.Host +
-    ':' +
-    p.Port +
-    (p.TLS ? ' · TLS verified' : ' · Local plaintext')
-  $('dot').className = 'dot'
-  newTab('SELECT current_database(), current_user;')
-  catalog(token, c.Info.Schema, p.Guard, newTab)
-}, reset)
-reset()
-void picker()
+    c && p
+      ? 'PostgreSQL ' +
+        c.Info.Version +
+        ' · ' +
+        p.Host +
+        ':' +
+        p.Port +
+        (p.TLS ? ' · TLS verified' : ' · Unencrypted')
+      : 'Disconnected'
+  $('dot').className = c ? 'dot' : 'dot off'
+}
+$('reconnect').onclick = () => btn('profile').click()
+$('settings').onclick = () => settings(tabs, db.picker)
+async function restore() {
+  activate(createTab('', ''))
+  const [, saved] = await Promise.all([db.ready, api.Drafts()])
+  for (const draft of saved.Drafts) {
+    tabs.push(createTab(draft.ProfileID, draft.SQL, '', draft.ID))
+  }
+  if (tabs.length) activate(tabs[0])
+  if (saved.Unreadable.length)
+    show(
+      'Some SQL drafts could not be opened',
+      '<p>The files are still in your autosave folder. Close any program using them, then restart Rilo.</p><pre>' +
+        h(saved.Unreadable.join('\n')) +
+        '</pre>',
+    )
+}
+void restore()
