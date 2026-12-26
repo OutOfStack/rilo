@@ -1,6 +1,7 @@
 package profiles_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ func profile() profiles.Profile {
 }
 
 func TestVault(t *testing.T) {
+	t.Parallel()
 	keyring.MockInit()
 	s := profiles.Store{Dir: t.TempDir()}
 	p := profile()
@@ -34,7 +36,16 @@ func TestVault(t *testing.T) {
 	if target, err := s.Resolve(p, ""); err != nil || target.Password != "secret-value" {
 		t.Fatal("remembered password missing", err)
 	}
+	list, readErr := s.List()
+	if readErr != nil || len(list) != 1 || list[0] != p {
+		t.Fatal("profile did not round-trip", readErr)
+	}
 	other := p
+	other.TLS = false
+	if _, err := s.Resolve(other, ""); err == nil {
+		t.Fatal("secret reused after disabling TLS")
+	}
+	other = p
 	other.Host = "localhost"
 	if _, err := s.Resolve(other, ""); err == nil {
 		t.Fatal("secret reused on a modified endpoint")
@@ -42,22 +53,50 @@ func TestVault(t *testing.T) {
 	if err := s.Delete(p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keyring.Get("Rilo", p.ID); err != keyring.ErrNotFound {
+	if _, err := keyring.Get("Rilo", p.ID); !errors.Is(err, keyring.ErrNotFound) {
 		t.Fatal("secret retained", err)
 	}
 }
 
-func TestProfilePolicy(t *testing.T) {
-	p := profile()
+func TestOptionalProfileLabels(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	p := profiles.New()
+	p.Host, p.Username = "127.0.0.1", "reader"
+	if !p.TLS || !p.Guard {
+		t.Fatal("expected TLS and read-only mode by default")
+	}
 	p.TLS = false
-	if err := p.Validate(); err != nil {
+	if err := s.Save(p, ""); err != nil {
 		t.Fatal(err)
 	}
-	p.Host = "db.example.org"
-	if p.Validate() == nil {
-		t.Fatal("plaintext remote")
+	other := p
+	other.ID = profiles.New().ID
+	other.Alias = "POSTGRES @ 127.0.0.1"
+	if s.Save(other, "") == nil {
+		t.Fatal("custom alias conflicts with the generated name")
 	}
-	p.TLS = true
+	other.Alias, other.Environment = "", "Local"
+	if err := s.Save(other, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProfilePolicy(t *testing.T) {
+	t.Parallel()
+	p := profile()
+	p.Host = "db.example.org"
+	p.TLS = false
+	for _, env := range []string{"", "Local", "Test", "Prod"} {
+		p.Environment = env
+		if err := p.Validate(); err != nil {
+			t.Fatalf("TLS off for %q: %v", env, err)
+		}
+	}
+	p.Environment = "unknown"
+	if p.Validate() == nil {
+		t.Fatal("invalid environment")
+	}
 	p.Guard = false
 	p.Environment = "Prod"
 	if p.Validate() == nil {
@@ -72,7 +111,23 @@ func TestProfilePolicy(t *testing.T) {
 	if _, err = s.Resolve(p, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"password = 'secret-value'", "query_timeout_seconds=0", "host='changed'", "[postgres]\nsearch_path='secret-value'"} {
+	if err = os.WriteFile(path, []byte("ca_file = 'relative'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Resolve(p, ""); err != nil {
+		t.Fatal("TLS off should ignore ca_file", err)
+	}
+	p.TLS = true
+	if _, err = s.Resolve(p, ""); err == nil {
+		t.Fatal("TLS on requires an absolute ca_file")
+	}
+	if err = os.WriteFile(path, []byte("idle_timeout_minutes=0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, e := s.Resolve(p, ""); e != nil || target.IdleMinutes != 0 {
+		t.Fatal("cannot disable idle timeout", e)
+	}
+	for _, setting := range []string{"password = 'secret-value'", "query_timeout_seconds=0", "idle_timeout_minutes=-1", "idle_timeout_minutes=1441", "host='changed'", "[postgres]\nsearch_path='secret-value'"} {
 		if err = os.WriteFile(path, []byte(setting), 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -1,3 +1,4 @@
+// Package postgres runs queries and reads PostgreSQL metadata for the desktop client.
 package postgres
 
 import (
@@ -9,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Relation identifies a catalog object by schema, name and PostgreSQL relation kind.
 type Relation struct{ Schema, Name, Kind string }
 
+// Catalog returns user schemas and relations, including empty schemas.
 func Catalog(ctx context.Context, c *pgx.Conn) ([]Relation, error) {
 	rows, err := c.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,'')
  FROM pg_catalog.pg_namespace n LEFT JOIN pg_catalog.pg_class c
@@ -23,6 +26,7 @@ func Catalog(ctx context.Context, c *pgx.Conn) ([]Relation, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Relation])
 }
 
+// Details separates shareable field types from defaults, constraints and index definitions.
 type Details struct {
 	Fields      []string
 	Names       []string
@@ -32,6 +36,7 @@ type Details struct {
 	DDL         string
 }
 
+// DetailsFor reads catalog metadata and prepares a DDL draft when supported.
 func DetailsFor(ctx context.Context, c *pgx.Conn, obj Relation) (Details, error) {
 	var d Details
 	name := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
@@ -72,6 +77,7 @@ func DetailsFor(ctx context.Context, c *pgx.Conn, obj Relation) (Details, error)
 	return d, nil
 }
 
+// ActivitySQL lists client sessions in this database without including query text.
 const ActivitySQL = `SELECT pid, usename AS username, application_name AS application,
  client_addr AS client, coalesce(state, 'restricted') AS state,
  date_trunc('second',clock_timestamp()-state_change) AS duration

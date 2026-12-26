@@ -1,0 +1,114 @@
+version: "2"
+output:
+  formats:
+    text:
+      path: stdout
+linters:
+  enable:
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - clickhouselint
+    - contextcheck
+    - containedctx
+    - decorder
+    - dogsled
+    - dupword
+    - durationcheck
+    - errname
+    - err113
+    - exhaustive
+    - exptostd
+    - fatcontext
+    - forcetypeassert
+    - ginkgolinter
+    - gocheckcompilerdirectives
+    - gochecksumtype
+    - goconst
+    - gocritic
+    - godox
+    - godoclint
+    - goheader
+    - gomoddirectives
+    - gomodguard_v2
+    - goprintffuncname
+    - gosec
+    - gosmopolitan
+    - grouper
+    - importas
+    - inamedparam
+    - ireturn
+    - loggercheck
+    - makezero
+    - mirror
+    - misspell
+    - modernize
+    - nakedret
+    - nilerr
+    - nilnil
+    - noctx
+    - nolintlint
+    - nosprintfhostport
+    - paralleltest
+    - perfsprint
+    - prealloc
+    - predeclared
+    - promlinter
+    - reassign
+    - revive
+    - rowserrcheck
+    - sloglint
+    - spancheck
+    - sqlclosecheck
+    - testableexamples
+    - testpackage
+    - testifylint
+    - thelper
+    - tparallel
+    - unconvert
+    - unparam
+    - unqueryvet
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+    - zerologlint
+  settings:
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+    govet:
+      enable:
+        - shadow
+    perfsprint:
+      errorf: false
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - goconst
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G101|G115|G705" # fake credentials, integer overflow, and XSS false positives in tests
+      - linters:
+          - gosec
+        text: "G704" # SSRF taint analysis - URLs are config-controlled, not user input
+      - linters:
+          - gosec
+        text: "G117" # config struct fields named after secrets are not actual secrets
+    paths:
+      - docs
+      - examples$
+formatters:
+  enable:
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - docs
+      - examples$

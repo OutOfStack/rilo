@@ -17,6 +17,30 @@ import (
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
+// PostgreSQL error codes that change the message shown to the user.
+const (
+	codeInvalidAuthorization = "28000"
+	codeInvalidPassword      = "28P01"
+	codeUnknownDatabase      = "3D000"
+	codeSyntaxError          = "42601"
+	codeQueryCanceled        = "57014"
+)
+
+var (
+	errClientDefaults   = errors.New("invalid PostgreSQL client defaults")
+	errInvalidCA        = errors.New("ca_file contains no valid PEM certificates")
+	errDatabaseMismatch = errors.New("could not verify the connected database")
+	errDatabaseMissing  = errors.New("database does not exist")
+	errCertificate      = errors.New("TLS certificate verification failed. Check host and advanced ca_file")
+	errHostLookup       = errors.New("host lookup failed")
+	errConnectTimeout   = errors.New("connection timed out")
+	errTLSConnection    = errors.New("connection failed. Check host, port and server TLS support")
+	errConnection       = errors.New("connection failed. Check host and port")
+	errAuthentication   = errors.New("authentication failed")
+	errServerRejected   = errors.New("PostgreSQL rejected connection")
+)
+
+// Info describes the verified database and the session used to connect.
 type Info struct {
 	Version  string
 	User     string
@@ -26,6 +50,7 @@ type Info struct {
 	Latency  int64
 }
 
+// Connect opens a PostgreSQL session using only the resolved target settings.
 func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, t.ConnectTimeout())
@@ -34,7 +59,7 @@ func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 	// Parse a constant, then assign validated fields directly. Never interpolate a DSN.
 	cfg, err := pgx.ParseConfig("host=127.0.0.1 port=5432 sslmode=disable sslcertmode=disable user=rilo password=unused dbname=postgres")
 	if err != nil {
-		return nil, info, errors.New("invalid PostgreSQL client defaults")
+		return nil, info, errClientDefaults
 	}
 	cfg.Host, cfg.Port, cfg.Database, cfg.User, cfg.Password = t.Host, t.Port, t.Database, t.Username, t.Password
 	cfg.Fallbacks = nil
@@ -45,7 +70,7 @@ func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 		if t.CAFile != "" {
 			roots := x509.NewCertPool()
 			if !roots.AppendCertsFromPEM(t.CA) {
-				return nil, info, errors.New("ca_file contains no valid PEM certificates")
+				return nil, info, errInvalidCA
 			}
 			cfg.TLSConfig.RootCAs = roots
 		}
@@ -66,8 +91,8 @@ func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 	}
 	err = c.QueryRow(ctx, "SELECT current_user, current_database(), COALESCE(current_schema(), '')").Scan(&info.User, &info.Database, &info.Schema)
 	if err != nil || info.Database != t.Database {
-		Close(c)
-		return nil, info, errors.New("could not verify the connected database")
+		Close(ctx, c)
+		return nil, info, errDatabaseMismatch
 	}
 	info.Version = c.PgConn().ParameterStatus("server_version")
 	info.PID = c.PgConn().PID()
@@ -75,11 +100,12 @@ func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 	return c, info, nil
 }
 
-func Close(c *pgx.Conn) {
+// Close gives a session a short cleanup window even after its request was cancelled.
+func Close(ctx context.Context, c *pgx.Conn) {
 	if c == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	_ = c.Close(ctx)
 }
@@ -91,33 +117,42 @@ func connectError(err error, secure bool) error {
 	switch {
 	case errors.As(err, &pg):
 		switch pg.Code {
-		case "28P01", "28000":
-			return fmt.Errorf("authentication failed (%s). Check credentials and access rules", pg.Code)
-		case "3D000":
-			return errors.New("database does not exist")
+		case codeInvalidPassword, codeInvalidAuthorization:
+			// Servers that only accept TLS reject the endpoint before checking the password.
+			if pg.Code == codeInvalidAuthorization && !secure {
+				return fmt.Errorf("%w (%s). The server may require TLS. Turn on Use TLS or check access rules", errAuthentication, pg.Code)
+			}
+			return fmt.Errorf("%w (%s). Check credentials and access rules", errAuthentication, pg.Code)
+		case codeUnknownDatabase:
+			return errDatabaseMissing
 		default:
-			return fmt.Errorf("PostgreSQL rejected connection (%s)", pg.Code)
+			return fmt.Errorf("%w (%s)", errServerRejected, pg.Code)
 		}
 	case errors.As(err, &cert):
-		return errors.New("TLS certificate verification failed. Check host and advanced ca_file")
+		return errCertificate
 	case errors.As(err, &dns):
-		return errors.New("host lookup failed")
+		return errHostLookup
 	case errors.Is(err, context.DeadlineExceeded):
-		return errors.New("connection timed out")
+		return errConnectTimeout
 	case secure:
-		return errors.New("connection failed. Check host, port and server TLS support")
+		return errTLSConnection
 	default:
-		return errors.New("connection failed. Check host and port")
+		return errConnection
 	}
 }
 
+// Column describes a result field and its PostgreSQL type.
 type Column struct{ Name, Type string }
+
+// Result holds one statement’s preview. A nil cell represents SQL NULL.
 type Result struct {
 	Columns   []Column
 	Rows      [][]*string
 	Tag       string
 	Truncated bool
 }
+
+// Outcome records the results and final session state for a run.
 type Outcome struct {
 	Results []Result
 	Error   string
@@ -169,6 +204,7 @@ func (b *budget) read(c *pgx.Conn, r *pgconn.ResultReader) (Result, error) {
 
 var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|show|table|explain)\b`)
 
+// Run executes the supplied SQL and drains results beyond the preview limit.
 func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome) {
 	start := time.Now()
 	pg := c.PgConn()
@@ -182,7 +218,7 @@ func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome)
 	}()
 	if strings.TrimSpace(sql) == "" || strings.ContainsRune(sql, 0) {
 		out.Error = "Select non-empty SQL without NUL characters."
-		return
+		return out
 	}
 	b := budget{rows: 500, bytes: 5 << 20}
 	var err error
@@ -190,22 +226,22 @@ func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome)
 	if guard {
 		if pg.TxStatus() != 'I' {
 			out.Error = "Finish the current transaction first."
-			return
+			return out
 		}
 		if !guardedRead.MatchString(sql) {
-			out.Error = "Write guard requires one explicit read statement. Select just the query."
-			return
+			out.Error = "Read-only mode blocks writes. Select a single query such as SELECT."
+			return out
 		}
 		// The extended protocol accepts exactly one statement. PostgreSQL enforces read-only.
 		if _, err = c.Exec(ctx, "BEGIN READ ONLY"); err == nil {
 			var result Result
 			result, err = b.read(c, pg.ExecParams(ctx, sql, nil, nil, nil, nil))
 			out.Results = []Result{result}
-			clean, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			_, rollbackErr := c.Exec(clean, "ROLLBACK")
 			stop()
 			if rollbackErr != nil {
-				Close(c)
+				Close(ctx, c)
 			}
 		}
 	} else {
@@ -230,7 +266,7 @@ func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome)
 	if err != nil {
 		out.Error = runError(ctx, err, guard, completed)
 	}
-	return
+	return out
 }
 
 func runError(ctx context.Context, err error, guard bool, completed int) string {
@@ -238,14 +274,14 @@ func runError(ctx context.Context, err error, guard bool, completed int) string 
 	if !errors.As(err, &pe) {
 		return "Request interrupted. Outcome unknown."
 	}
-	if guard && pe.Code == "42601" && strings.Contains(pe.Message, "multiple commands") {
-		return "Write guard accepts a single read. Select one statement."
+	if guard && pe.Code == codeSyntaxError && strings.Contains(pe.Message, "multiple commands") {
+		return "Read-only mode runs one query at a time. Select one statement."
 	}
 	message := fmt.Sprintf("%s · %s", pe.Code, pe.Message)
 	if pe.Position > 0 {
 		message += fmt.Sprintf(" (position %d)", pe.Position)
 	}
-	if pe.Code == "57014" {
+	if pe.Code == codeQueryCanceled {
 		message = "Statement cancelled by PostgreSQL."
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			message = "Statement cancelled after timeout."

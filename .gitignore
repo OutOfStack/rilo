@@ -1,11 +1,24 @@
-docs/local
 /build/bin/
 /build/tools/
+/build/ui-test/
 /frontend/node_modules/
 /frontend/dist/
 /frontend/wailsjs/
 *.syso
 .DS_Store
 /frontend/package.json.md5
+
 /AGENTS.md
 /CLAUDE.md
+# Local agent files, except the shared ui-tests skill.
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/ui-tests
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/ui-tests/
+.codex
+
+docs/local

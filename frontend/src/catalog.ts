@@ -1,5 +1,5 @@
 import * as api from '../wailsjs/go/app/App'
-import type { postgres } from '../wailsjs/go/models'
+import type { app, postgres } from '../wailsjs/go/models'
 import { ClipboardSetText } from '../wailsjs/runtime/runtime'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 
@@ -10,14 +10,17 @@ const filter = input('filter'),
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
 const qualified = (o: postgres.Relation) => quote(o.Schema) + '.' + quote(o.Name)
 
+const catalogs = new WeakMap<app.Connection, Promise<postgres.Relation[]>>()
+
 export function catalog(
-  token: string,
-  schema: string,
+  connection: app.Connection | undefined,
   guard: boolean,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
+  actions.hidePopover()
+  const token = connection?.Token || ''
   let items: postgres.Relation[] = []
-  const expanded = new Set([schema])
+  const expanded = new Set([connection?.Info.Schema || ''])
   let selected: postgres.Relation | undefined
   filter.value = ''
   filter.disabled = btn('toggle').disabled = btn('refresh').disabled = !token
@@ -114,13 +117,19 @@ export function catalog(
     filter.value = ''
     draw()
   }
-  async function refresh() {
+  async function refresh(event?: MouseEvent) {
+    if (!connection) return
     btn('refresh').disabled = true
+    const request = (!event && catalogs.get(connection)) || api.Catalog(token)
+    catalogs.set(connection, request)
     try {
-      items = (await api.Catalog(token)) ?? []
-      draw()
+      items = (await request) ?? []
+      if ($('refresh').onclick === refresh) draw()
+    } catch (error) {
+      catalogs.delete(connection)
+      if ($('refresh').onclick === refresh) throw error
     } finally {
-      btn('refresh').disabled = false
+      if ($('refresh').onclick === refresh) btn('refresh').disabled = false
     }
   }
   $('refresh').onclick = refresh
@@ -146,11 +155,7 @@ export function catalog(
       ]
         .map(
           ([label, lines]) =>
-            '<h3>' +
-            label +
-            '</h3><pre>' +
-            h((lines as string[]).join('\n') || 'None') +
-            '</pre>',
+            '<h3>' + label + '</h3><pre>' + h((lines as string[]).join('\n') || 'None') + '</pre>',
         )
         .join(''),
     )
@@ -187,9 +192,7 @@ export function catalog(
     show(
       'Generate SQL',
       '<p>Open a draft in a new tab. Replace parameters and review predicates before running.</p><div class="list">' +
-        Array.from(queries.keys(), (q) => '<button class="outline">' + q + '</button>').join(
-          '',
-        ) +
+        Array.from(queries.keys(), (q) => '<button class="outline">' + q + '</button>').join('') +
         '</div>',
     )
     document.querySelectorAll<HTMLButtonElement>('#body .list button').forEach(

@@ -24,6 +24,8 @@ The Windows executable is `build/bin/Rilo.exe`. The macOS bundle is `build/bin/R
 
 Run `make dev` for local development. Use a disposable database for development since Wails exposes the development bridge locally.
 
+All builds share your saved connections and drafts. Run `make launch-clean` to start the existing build with an empty temporary data folder, or set `RILO_DATA_DIR` to choose one. See [Clean sessions](.agents/skills/ui-tests/SKILL.md#clean-sessions).
+
 The build generates Wails bindings and embeds the compiled frontend in the executable. It also copies [the usage guide](skills/rilo/SKILL.md) into the package. Distribute the Windows executable with its adjacent `skills` directory. On macOS the guide lives under `Contents/Resources/skills/rilo` in the app bundle.
 
 ## Project layout
@@ -34,23 +36,30 @@ The build generates Wails bindings and embeds the compiled frontend in the execu
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. Wails regenerates `frontend/wailsjs` during the build.
 
-## Tests
+## Lint and test
 
-Run `make build` first on a clean checkout to create the embedded frontend and bindings.
+Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL integration test is opt-in.
+
+Before linting a clean checkout, run `make build` to install frontend dependencies and generate the embedded assets and Wails bindings.
+
+Run `make lint` to check both languages. Use `make lint-go` for golangci-lint or `make lint-ts` for Oxlint and TypeScript type checking. Oxlint checks the frontend source and tests, leaving generated Wails files alone.
 
 ```sh
-go vet ./...
-go test ./...
-npm --prefix frontend test
+make test
+make lint
 ```
+
+[CI](.github/workflows/ci.yml) builds, tests, and lints on Windows for pull requests and pushes to `main`. It skips the PostgreSQL integration test and the UI tests.
+
+On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against a disposable PostgreSQL container. That page also lists the cases to check by hand.
 
 The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run TestPostgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
 
 ## Checking desktop changes
 
-- Test connection changes with a disposable profile. Only **Local** permits disabling TLS, and the host must be a literal loopback IP such as `127.0.0.1`. Profile metadata lives in `%LOCALAPPDATA%\Rilo\profiles` on Windows and `~/Library/Application Support/Rilo/profiles` on macOS. Deleting a profile retains its hand-edited TOML.
-- Check that selecting SQL runs exactly that text. Edit the query after running it and verify that **Earlier SQL** displays the original. Tabs and results live in memory and disappear on disconnect.
-- Rilo opens one metadata connection and up to eight query sessions on demand. A run can display up to 100 result sets. Preview limits cap retained data, but PostgreSQL can still process and transmit additional rows.
+- Test connection changes with a disposable profile. Check that a failed database switch preserves the original workspace and a successful switch refreshes the tree. TLS defaults to on and can be turned off for any host. Profile metadata lives in `%LOCALAPPDATA%\Rilo\profiles` on Windows and `~/Library/Application Support/Rilo/profiles` on macOS. Deleting a profile retains its hand-edited TOML.
+- Check that selecting SQL runs exactly that text. Edit the query after running it and verify that **Earlier SQL** displays the original. Switch between two connected databases and verify that each tab retains its backend PID, SQL and results. Disconnecting preserves tabs. Restarting restores only the SQL from the configured autosave folder, without connecting.
+- Each connected profile has one metadata connection and up to eight query sessions on demand. Check manual disconnect, idle expiry and optional disconnect on a new connection with an open transaction. A run can display up to 100 result sets. Preview limits cap retained data, but PostgreSQL can still process and transmit additional rows.
 - For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. CSV import appends text values in a separate transaction.
 - Review generated SQL as a draft. Table DDL omits standalone indexes, permissions, and storage settings.
 
