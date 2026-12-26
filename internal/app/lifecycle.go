@@ -2,23 +2,28 @@ package app
 
 import (
 	"context"
+	"runtime"
 	"time"
 
-	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
+
+// WindowName identifies the main window.
+const WindowName = "main"
 
 type fileDialogs struct {
 	folder  func() (string, error)
 	save    func(name string) (string, error)
 	openCSV func() (string, error)
 	confirm func(title, message string) (bool, error)
+	copy    func(text string) bool
 }
 
 // testDialogs replaces the native dialogs in UI test builds.
 var testDialogs fileDialogs
 
-// Startup binds the native dialogs to the Wails window.
-func (a *App) Startup(ctx context.Context) {
+// ServiceStartup starts the idle timer and binds the native dialogs.
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	idleCtx, stop := context.WithCancel(ctx)
 	a.stopIdle = stop
 	go func() {
@@ -28,7 +33,7 @@ func (a *App) Startup(ctx context.Context) {
 			select {
 			case now := <-tick.C:
 				for _, token := range a.expireIdle(idleCtx, now) {
-					wr.EventsEmit(ctx, "idle-disconnect", token)
+					application.Get().Event.Emit("idle-disconnect", token)
 				}
 			case <-idleCtx.Done():
 				return
@@ -36,29 +41,54 @@ func (a *App) Startup(ctx context.Context) {
 		}
 	}()
 	if a.dialogs.folder == nil {
-		a.dialogs = nativeDialogs(ctx)
+		a.dialogs = nativeDialogs()
+	}
+	return nil
+}
+
+func nativeDialogs() fileDialogs {
+	dialogs := application.Get().Dialog
+	window, _ := application.Get().Window.GetByName(WindowName)
+	return fileDialogs{
+		folder: func() (string, error) {
+			return picked(dialogs.OpenFileWithOptions(&application.OpenFileDialogOptions{
+				Title: "Choose SQL autosave folder", CanChooseDirectories: true, CanCreateDirectories: true, Window: window,
+			}).PromptForSingleSelection())
+		},
+		save: func(name string) (string, error) {
+			return picked(dialogs.SaveFileWithOptions(&application.SaveFileDialogOptions{
+				Title: "Save " + name, Filename: name, CanCreateDirectories: true, Window: window,
+			}).PromptForSingleSelection())
+		},
+		openCSV: func() (string, error) {
+			return picked(dialogs.OpenFileWithOptions(&application.OpenFileDialogOptions{
+				Title: "Append CSV rows", CanChooseFiles: true, Window: window,
+				Filters: []application.FileFilter{{DisplayName: "CSV files", Pattern: "*.csv"}},
+			}).PromptForSingleSelection())
+		},
+		confirm: func(title, message string) (bool, error) {
+			answer := make(chan bool, 1)
+			question := dialogs.Question().SetTitle(title).SetMessage(message)
+			question.AddButton("Yes").OnClick(func() { answer <- true })
+			no := question.AddButton("No").OnClick(func() { answer <- false })
+			question.SetDefaultButton(no).SetCancelButton(no)
+			// A macOS sheet cannot answer while ShouldQuit blocks the main thread.
+			if runtime.GOOS == "windows" {
+				question.AttachToWindow(window)
+			}
+			question.Show()
+			return <-answer, nil
+		},
+		copy: application.Get().Clipboard.SetText,
 	}
 }
 
-func nativeDialogs(ctx context.Context) fileDialogs {
-	return fileDialogs{
-		folder: func() (string, error) {
-			return wr.OpenDirectoryDialog(ctx, wr.OpenDialogOptions{Title: "Choose SQL autosave folder", CanCreateDirectories: true})
-		},
-		save: func(name string) (string, error) {
-			return wr.SaveFileDialog(ctx, wr.SaveDialogOptions{Title: "Save " + name, DefaultFilename: name})
-		},
-		openCSV: func() (string, error) {
-			return wr.OpenFileDialog(ctx, wr.OpenDialogOptions{
-				Title:   "Append CSV rows",
-				Filters: []wr.FileFilter{{DisplayName: "CSV files", Pattern: "*.csv"}},
-			})
-		},
-		confirm: func(title, message string) (bool, error) {
-			answer, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: title, Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
-			return err == nil && answer == "Yes", err
-		},
+// picked treats a cancelled dialog as an empty choice. Wails keeps this Windows error internal.
+func picked(path string, err error) (string, error) {
+	if err != nil && err.Error() == "cancelled by user" {
+		return "", nil
 	}
+	return path, err
 }
 
 func (a *App) expireIdle(ctx context.Context, now time.Time) []string {
@@ -90,13 +120,15 @@ func (a *App) DraftsDirty(dirty bool, call int64) {
 	}
 }
 
-// BeforeClose asks for confirmation before interrupting work or abandoning transactions.
-func (a *App) BeforeClose(ctx context.Context) bool {
+// ShouldQuit asks for confirmation before interrupting work or abandoning transactions.
+//
+//wails:ignore
+func (a *App) ShouldQuit() bool {
 	a.mu.Lock()
 	if a.draftsDirty {
 		a.mu.Unlock()
-		wr.EventsEmit(ctx, "flush-drafts")
-		return true
+		application.Get().Event.Emit("flush-drafts")
+		return false
 	}
 	warn := false
 	for _, w := range a.workspaces {
@@ -107,14 +139,14 @@ func (a *App) BeforeClose(ctx context.Context) bool {
 	}
 	a.mu.Unlock()
 	if !warn {
-		return false
+		return true
 	}
 	ok, _ := a.dialogs.confirm("Close Rilo?", "A request or transaction is open. Closing can interrupt queries and roll back uncommitted changes.")
-	return !ok
+	return ok
 }
 
-// Shutdown cancels outstanding requests and closes idle connections.
-func (a *App) Shutdown(ctx context.Context) {
+// ServiceShutdown cancels outstanding requests and closes idle connections.
+func (a *App) ServiceShutdown() error {
 	if a.stopIdle != nil {
 		a.stopIdle()
 	}
@@ -122,6 +154,7 @@ func (a *App) Shutdown(ctx context.Context) {
 	defer a.mu.Unlock()
 	for token, w := range a.workspaces {
 		delete(a.workspaces, token)
-		w.close(ctx)
+		w.close(context.Background())
 	}
+	return nil
 }

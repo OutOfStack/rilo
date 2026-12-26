@@ -52,7 +52,7 @@ func TestPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Shutdown(t.Context())
+	defer a.ServiceShutdown()
 	run := func(tab, sql string) postgres.Outcome {
 		t.Helper()
 		out, runErr := a.Run(w.Token, tab, "test", sql)

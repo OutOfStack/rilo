@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"embed"
 	"fmt"
@@ -13,14 +12,15 @@ import (
 
 	"github.com/outofstack/rilo/internal/app"
 	"github.com/outofstack/rilo/internal/profiles"
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+// testOptions lets UI test builds open the webview to Playwright.
+var testOptions = func(*application.Options, *application.WebviewWindowOptions) {}
 
 func main() {
 	// A desktop profile is self-contained. Do not inherit libpq defaults or service files.
@@ -47,28 +47,41 @@ func main() {
 		os.Exit(1)
 	}
 	desktop := app.New(profiles.Store{Dir: filepath.Join(dir, "profiles")})
-	started := make(chan context.Context, 1)
-	err = wails.Run(&options.App{
-		Title: "Rilo", Width: 1280, Height: 840, MinWidth: 820, MinHeight: 620,
-		AssetServer: &assetserver.Options{Assets: assets},
-		OnStartup: func(ctx context.Context) {
-			desktop.Startup(ctx)
-			started <- ctx
-		},
-		OnBeforeClose: desktop.BeforeClose,
-		OnShutdown:    desktop.Shutdown,
-		Bind:          []any{desktop},
+	var window *application.WebviewWindow
+	options := application.Options{
+		Name:       "Rilo",
+		Services:   []application.Service{application.NewService(desktop)},
+		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		ShouldQuit: desktop.ShouldQuit,
+		// The installer looks for this class to see whether Rilo is open.
+		Windows: application.WindowsOptions{WndClass: "RiloWindow"},
+		Mac:     application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		// Two windows on the same data would overwrite each other's autosaved SQL.
-		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: instanceID(dir),
-			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
-				ctx := <-started
-				started <- ctx
-				wr.WindowUnminimise(ctx)
-				wr.WindowShow(ctx)
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: instanceID(dir),
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				if window != nil {
+					window.UnMinimise()
+					window.Focus()
+				}
 			},
 		},
+	}
+	windowOptions := application.WebviewWindowOptions{
+		Name: app.WindowName, Title: "Rilo", Width: 1280, Height: 840, MinWidth: 820, MinHeight: 620,
+		// On Windows the header replaces the title bar. See windowButtons in ui.ts.
+		Frameless: runtime.GOOS == "windows",
+		Windows:   application.WindowsWindow{NonClientRegionSupport: true},
+	}
+	testOptions(&options, &windowOptions)
+	wails := application.New(options)
+	window = wails.Window.NewWithOptions(windowOptions)
+	// Closing the window quits, so ShouldQuit is the only place that can refuse.
+	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		event.Cancel()
+		wails.Quit()
 	})
+	err = wails.Run()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

@@ -4,11 +4,9 @@
 
 ## Build and run
 
-Use GNU Make, Go 1.27, Node.js 22.18+ with npm, and Wails 2.17.4. Install WebView2 on Windows or the Xcode command line tools on macOS. Run from the repository root with Go's binary directory on PATH.
+Use GNU Make, Go 1.27, and Node.js 22.18+ with npm. Install WebView2 on Windows or the Xcode command line tools on macOS. Make runs the Wails CLI in the version that `go.mod` names, so it needs no installation. Run from the repository root.
 
 ```sh
-go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
-wails doctor
 make run
 ```
 
@@ -20,13 +18,19 @@ Run each command on the target OS. The short commands detect the host and use it
 | Launch the existing build | `make launch` | `make launch-windows` | `make launch-macos` |
 | Build and launch | `make run` | `make run-windows` | `make run-macos` |
 
-The Windows executable is `build/bin/Rilo.exe`. The macOS bundle is `build/bin/Rilo.app`. Make uses the Wails CLI in `build/tools` if present, then falls back to `wails` on PATH.
+The Windows executable is `build/bin/Rilo.exe`. The macOS bundle is `build/bin/Rilo.app`.
 
-Run `make dev` for local development. Use a disposable database for development since Wails exposes the development bridge locally.
+Run `make dev` for local development. It reloads the frontend and rebuilds the backend when files change.
 
 All builds share your saved connections and drafts. Run `make launch-clean` to start the existing build with an empty temporary data folder, or set `RILO_DATA_DIR` to choose one. See [Clean sessions](.agents/skills/ui-tests/SKILL.md#clean-sessions).
 
-The build generates Wails bindings and embeds the compiled frontend in the executable. It also copies [the usage guide](skills/rilo/SKILL.md) into the package. Distribute the Windows executable with its adjacent `skills` directory. On macOS the guide lives under `Contents/Resources/skills/rilo` in the app bundle.
+The build generates Wails bindings and embeds the compiled frontend in the executable. It also copies [the usage guide](skills/rilo/SKILL.md) into the package. The Windows executable needs its adjacent `skills` directory. On macOS the guide lives under `Contents/Resources/skills/rilo` in the app bundle.
+
+## Release
+
+Publish a GitHub release with a tag such as `v0.1.0`. The [release workflow](.github/workflows/release.yml) builds that tag and attaches `Rilo-0.1.0-windows-x64-setup.exe` to the release. The installer is not signed.
+
+To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `make installer VERSION=0.1.0`. The result is in `build/bin`. The installer puts Rilo in `C:\Program Files\Rilo`. Uninstalling keeps connections, settings and drafts.
 
 ## Project layout
 
@@ -34,7 +38,7 @@ The build generates Wails bindings and embeds the compiled frontend in the execu
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
 - [internal/engine/postgres](internal/engine/postgres) handles PostgreSQL connections, execution, and catalog queries.
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
-- [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. Wails regenerates `frontend/wailsjs` during the build.
+- [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
 ## Lint and test
 
@@ -49,7 +53,7 @@ make test
 make lint
 ```
 
-[CI](.github/workflows/ci.yml) builds, tests, and lints on Windows for pull requests and pushes to `main`. It skips the PostgreSQL integration test and the UI tests.
+[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL integration test and the UI tests.
 
 On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against a disposable PostgreSQL container. That page also lists the cases to check by hand.
 

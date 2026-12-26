@@ -8,7 +8,7 @@ description: Run, extend or manually check Rilo's UI tests. Use when a change af
 1. Find the cases below that cover the change. Run them by ID while working.
 2. Update or [add cases](#adding-a-case) for new behavior, including its error messages.
 3. Run `make test-ui` in full before finishing. It takes about 4 minutes, so run it in the background.
-4. Run the [manual cases](#manual-cases) only when asked, or when the change touches a native dialog and you can control the desktop. Otherwise report them as not run.
+4. Run the [manual cases](#manual-cases) only when asked, or when the change touches a native dialog or the window frame and you can control the desktop. Otherwise report them as not run.
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
@@ -16,7 +16,7 @@ Playwright drives the real Go backend and the built frontend against a real Post
 
 ## Run
 
-Windows only. Requires the [build tools](../../../CONTRIBUTING.md#build-and-run), Microsoft Edge and a database.
+Windows only. Requires the [build tools](../../../CONTRIBUTING.md#build-and-run) and a database.
 
 ```sh
 make build     # once, generates the Wails bindings
@@ -33,13 +33,12 @@ RILO_TEST_PORT=5432 RILO_TEST_PASSWORD=... make test-ui
 
 ```sh
 npm run test:ui -- -g SQL-03            # by ID
-npm run test:ui -- -g SQL-03 --headed   # show Edge
-RILO_SHOW_WINDOW=1 npm run test:ui      # show Rilo's own window
+RILO_SHOW_WINDOW=1 npm run test:ui      # show the window
 ```
 
-Runs are headless. Screenshots and page snapshots of failures go to `rilo-ui-results` in the system temporary folder.
+The window opens off screen. Screenshots and page snapshots of failures go to `rilo-ui-results` in the system temporary folder.
 
-**How it works.** The installed app offers no way to attach Playwright to its webview. The tests build Rilo with the Wails `dev` tag, which serves the same UI and backend on `127.0.0.1:34190`, and open that address in Edge. WebView2 uses the same engine. Each test gets a new Rilo process and data folder.
+**How it works.** The tests build Rilo with the `uitest` tag, which opens a DevTools port of its webview on 127.0.0.1. Playwright attaches to that port and drives the app's own window. Release builds leave this code out. Each test gets a new Rilo process and data folder.
 
 ## Clean sessions
 
@@ -116,7 +115,7 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | OBJ-01 | Press `Ctrl+P`, type `rilo_ui.items`, press Enter twice. | Finds the table, view and materialized view. A new tab previews 3 rows. An unknown name shows **No matching objects**. |
 | OBJ-02 | Open **… → Details** on `items`. | Lists the columns, the primary key and `items_name`. |
 | OBJ-03 | Generate UPDATE, DELETE, INSERT and DDL. | Each opens in a new tab without running. UPDATE and DELETE end in `WHERE false`. |
-| OBJ-04 | **Copy schema**, then **Copy**. | Copies names and types without row values. The clipboard is replaced in this test. |
+| OBJ-04 | **Copy schema**, then **Copy**. | Copies names and types without row values. |
 | OBJ-05 | Open **…** on each object, then on the table in read-only mode. | **Import CSV** is enabled only for the writable table. |
 | OBJ-06 | Create a table, then **Refresh objects**. Collapse the schema. | The table appears after refreshing and collapsing hides it. |
 | OBJ-07 | Click **Activity** after a query. | Lists sessions named `Rilo`. |
@@ -136,6 +135,7 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | SET-01 | Turn on **Disconnect the previous database…**. Connect to two databases. Restart. | The first disconnects and keeps its tab. The setting is still on after the restart. |
 | SET-02 | Save a draft, then **Choose folder…**. Cancel, choose again and save settings. Edit, quit and restart. | Cancelling changes nothing. The draft is copied on save. Later edits go only to the new folder and are restored from it. The old file is unchanged. |
 | LAY-01 | Move both dividers with arrow keys. Double-click the results divider. | The panes resize. Double-click restores 60%. |
+| LAY-02 | Click **Maximize**, then **Restore**. Repeat with **Settings** open. Click **Close window**. | The window and the button change, also over a dialog. Rilo closes. |
 
 ## Manual cases
 
@@ -169,6 +169,7 @@ Record each ID as pass, fail or not run, with what appeared on screen. Do not ma
 | MAN-06 | Click **Show usage guide**. | The file manager opens with `SKILL.md` selected. |
 | MAN-07 | Reconnect. Run `BEGIN` and close the window. Answer **No**, then close again and answer **Yes**. | Rilo warns about the open transaction both times. **No** keeps it running, **Yes** closes it. |
 | MAN-08 | With `RILO_DATA_DIR` set to one folder, launch `build/bin/Rilo.exe` twice. Minimize the first window before the second launch. | The first window returns. No second window opens. |
+| MAN-09 | Drag the window by an empty part of the header. Double-click the header, then drag it down. Right-click the header. Drag the top edge. Press `Win+Left`. | The window moves, maximizes, restores with the **Maximize** icon, shows the window menu, resizes and snaps. |
 
 ## Adding a case
 

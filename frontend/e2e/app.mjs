@@ -1,14 +1,13 @@
 // Starts the real Rilo backend and a disposable PostgreSQL for the UI tests.
-import { test as base, expect } from '@playwright/test'
+import { test as base, expect, chromium } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(import.meta.url), '../../..')
-const url = 'http://127.0.0.1:34190'
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 function engine() {
@@ -110,6 +109,35 @@ async function tlsContainer() {
   }
 }
 
+/** Closes the window as a user does. */
+export const close = (page) => page.locator('#closeWindow').click()
+
+/** Calls a Go method on the backend, bypassing the UI. */
+export function call(page, method, ...args) {
+  // The page has no global runtime, so send its HTTP request. The numbers are in @wailsio/runtime.
+  return page.evaluate(
+    async (body) => {
+      const response = await fetch('/wails/runtime', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-wails-window-name': 'main' },
+        body: JSON.stringify(body),
+      })
+      const text = await response.text()
+      if (!response.ok) throw Error(text)
+      return response.headers.get('Content-Type')?.includes('json') ? JSON.parse(text) : text
+    },
+    {
+      object: 0,
+      method: 0,
+      args: {
+        'call-id': 'test' + Math.random(),
+        methodName: 'github.com/outofstack/rilo/internal/app.App.' + method,
+        args,
+      },
+    },
+  )
+}
+
 export const test = base.extend({
   // Started only for the tests that ask for it.
   tlsServer: [
@@ -134,51 +162,65 @@ export const test = base.extend({
   ],
   // A fresh Rilo per test. Profiles, drafts and WebView2 data stay in a temporary folder.
   rilo: [
-    async ({ page, server }, use) => {
+    async ({ server }, use) => {
       const dir = mkdtempSync(join(tmpdir(), 'rilo-ui-'))
-      let child
+      let child, page
       const rilo = {
         server,
+        // Restarting Rilo opens a new webview, so look the page up on every use.
+        page: new Proxy(
+          {},
+          {
+            get(_, key) {
+              const value = page[key]
+              return typeof value === 'function' ? value.bind(page) : value
+            },
+          },
+        ),
         dir,
         profiles: join(dir, 'profiles'),
-        // Answers the next native file or folder dialog. See internal/app/dialogs_dev.go.
+        // Answers the next native file or folder dialog. See internal/app/dialogs_uitest.go.
         pick: (path) => writeFileSync(join(dir, 'dialog'), path),
         asked: () => readFileSync(join(dir, 'dialog.asked'), 'utf8'),
+        copied: () => readFileSync(join(dir, 'dialog.copied'), 'utf8'),
         async start() {
+          // DevTools of this webview, see uitest.go. A fixed port could reach a Rilo left over from another run.
+          const probe = createServer()
+          await new Promise((done) => probe.listen(0, '127.0.0.1', done))
+          const { port } = probe.address()
+          probe.close()
           child = spawn(join(root, 'build/ui-test/Rilo.exe'), {
             env: {
               ...process.env,
               RILO_DATA_DIR: dir,
               RILO_TEST_DIALOG: join(dir, 'dialog'),
+              RILO_TEST_CDP_PORT: String(port),
               APPDATA: join(dir, 'webview'),
-              devserver: '127.0.0.1:34190',
-              assetdir: join(root, 'frontend/dist'),
             },
             stdio: 'ignore',
-            // Edge runs the tests headless. Keep Rilo's own window hidden too.
-            windowsHide: !process.env.RILO_SHOW_WINDOW,
           })
-          for (let i = 0; ; i++) {
-            if (child.exitCode !== null)
-              throw Error('Rilo exited at startup. Another UI test run may still be open.')
-            try {
-              await fetch(url)
-              break
-            } catch (err) {
-              if (i === 100) throw err
-              await sleep(100)
-            }
+          let browser
+          for (let i = 0; !browser; i++) {
+            if (child.exitCode !== null) throw Error('Rilo exited at startup.')
+            browser = await chromium
+              .connectOverCDP('http://127.0.0.1:' + port)
+              .catch(async (err) => {
+                if (i === 100) throw err
+                await sleep(100)
+              })
           }
-          await page.goto(url)
+          const [context] = browser.contexts()
+          page = context.pages()[0] ?? (await context.waitForEvent('page'))
+          await page.setViewportSize({ width: 1280, height: 840 })
           await expect(page.locator('#databases button').first()).toBeVisible()
+          // Chromium drops input that arrives before the first paint.
+          await page.waitForFunction(() => performance.getEntriesByType('paint').length)
         },
         exited: () => new Promise((done) => child.once('exit', done)),
         // Closes the way a user does, so Rilo flushes the drafts first.
         async quit() {
-          // Wails handles messages in parallel. Let the last edit reach the backend, as it would for a person.
-          await sleep(250)
           const exited = rilo.exited()
-          await page.evaluate(() => window.runtime.Quit())
+          await close(page)
           await exited
         },
       }
@@ -186,17 +228,18 @@ export const test = base.extend({
         await rilo.start()
         await use(rilo)
       } finally {
+        // End WebView2 too. It keeps files in the temporary folder open.
+        if (child.exitCode === null)
+          try {
+            execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
+          } catch {} // It exited in the meantime.
         // Remembered passwords live in the real OS vault, so remove the ones this test saved.
-        if (child.exitCode === null) {
-          const saved = await page.evaluate(() => window.go.app.App.Profiles()).catch(() => [])
-          for (const p of saved.filter((p) => p.Remember))
-            try {
-              execFileSync('cmdkey', ['/delete:Rilo:' + p.ID], { stdio: 'ignore' })
-            } catch {}
-          // End WebView2 too. It keeps files in the temporary folder open.
-          execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
-        }
-        await page.goto('about:blank')
+        const list = join(rilo.profiles, 'profiles.json')
+        const saved = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')) : []
+        for (const p of saved.filter((p) => p.Remember))
+          try {
+            execFileSync('cmdkey', ['/delete:Rilo:' + p.ID], { stdio: 'ignore' })
+          } catch {}
         // After a normal quit, WebView2 still writes files for a moment. Node's own retries miss new ones.
         await expect(() => rmSync(dir, { recursive: true, force: true })).toPass({
           timeout: 15_000,
@@ -206,39 +249,36 @@ export const test = base.extend({
     },
     { auto: true },
   ],
+  page: ({ rilo }, use) => use(rilo.page),
 })
 
 // Recreates the rilo_ui schema through Rilo's own backend, so no psql is needed.
 export async function seed(page, { server: { port, password } }) {
-  const error = await page.evaluate(
-    async ([port, password, sql]) => {
-      const api = window.go.app.App
-      const p = await api.NewProfile()
-      Object.assign(p, {
-        Host: '127.0.0.1',
-        Port: port,
-        Username: 'postgres',
-        TLS: false,
-        Guard: false,
-      })
-      const c = await api.Connect(p, password, '')
-      const out = await api.Run(c.Token, 'seed', '1', sql)
-      await api.Disconnect(c.Token)
-      return out.Error
-    },
-    [
-      port,
-      password,
-      `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
+  const p = await call(page, 'NewProfile')
+  Object.assign(p, {
+    Host: '127.0.0.1',
+    Port: port,
+    Username: 'postgres',
+    TLS: false,
+    Guard: false,
+  })
+  const c = await call(page, 'Connect', p, password, '')
+  const out = await call(
+    page,
+    'Run',
+    c.Token,
+    'seed',
+    '1',
+    `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
 CREATE SCHEMA rilo_ui;
 CREATE TABLE rilo_ui.items (id int PRIMARY KEY, name text NOT NULL, note text);
 CREATE INDEX items_name ON rilo_ui.items (name);
 INSERT INTO rilo_ui.items VALUES (1, 'bolt', NULL), (2, 'nut', ''), (3, 'gear', '=1+1');
 CREATE VIEW rilo_ui.items_view AS SELECT id, name FROM rilo_ui.items;
 CREATE MATERIALIZED VIEW rilo_ui.items_mv AS SELECT count(*) AS total FROM rilo_ui.items;`,
-    ],
   )
-  if (error) throw Error(error)
+  await call(page, 'Disconnect', c.Token)
+  if (out.Error) throw Error(out.Error)
 }
 
 /** Fills the new connection form and leaves it open. */

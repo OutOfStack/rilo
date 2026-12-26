@@ -1,3 +1,5 @@
+import { Events, Window } from '@wailsio/runtime'
+
 export const $ = (id: string) => document.getElementById(id)!
 export const btn = (id: string) => $(id) as HTMLButtonElement
 export const input = (id: string) => $(id) as HTMLInputElement
@@ -23,6 +25,9 @@ const paths: Record<string, string> = {
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   play: 'M5 3 20 12 5 21Z',
   x: 'm6 6 12 12M6 18 18 6',
+  minimize: 'M5 12h14',
+  maximize: 'M6 6h12v12H6z',
+  restore: 'M5 9h10v10H5zM9 9V5h10v10h-4',
   plus: 'M4 12h16M12 4v16',
   download: 'M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5',
   flask: 'M9 3h6m-5 0v6L4 20h16L14 9V3M8 14h8',
@@ -36,21 +41,45 @@ const key = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 $('findkey').textContent = key + 'P'
 $('runkey').textContent = key + '↵'
 
+const windowButtons = $('windowButtons')
+if (/Win/.test(navigator.platform)) {
+  document.body.classList.add('frameless')
+  windowButtons.hidden = false
+  $('minimize').onclick = () => Window.Minimise()
+  $('maximize').onclick = () => Window.ToggleMaximise()
+  $('closeWindow').onclick = () => Window.Close()
+  for (const [event, name, label] of [
+    [Events.Types.Common.WindowMaximise, 'restore', 'Restore'],
+    [Events.Types.Common.WindowRestore, 'maximize', 'Maximize'],
+  ])
+    Events.On(event, () => {
+      $('maximize').innerHTML = icon(name)
+      $('maximize').ariaLabel = label
+    })
+}
+
 export const modal = $('modal') as HTMLDialogElement
 export function show(title: string, html: string) {
   $('actions').hidePopover()
   $('heading').textContent = title
   $('body').innerHTML = html
   if (!modal.open) modal.showModal()
+  // An open dialog blocks everything outside it.
+  modal.append(windowButtons)
 }
 $('dismiss').onclick = () => modal.close()
 modal.onclose = () => {
-  if (!modal.open) $('body').replaceChildren()
+  // A new dialog can already be open here.
+  if (modal.open) return
+  document.body.append(windowButtons)
+  $('body').replaceChildren()
 }
+// Drop the error class that String() puts before the message.
+export const reason = (err: unknown) => (err instanceof Error ? err.message : String(err))
 window.onunhandledrejection = (e) => {
   const msg = document.createElement('p')
   msg.className = 'error'
-  msg.textContent = String(e.reason)
+  msg.textContent = reason(e.reason)
   if (!modal.open) show('Request failed', '')
   $('body').append(msg)
 }

@@ -8,6 +8,14 @@ Rilo is a compact desktop database client for Windows and macOS. Browse a schema
 
 ![Rilo showing tables and views together in the public schema, a five-line inventory query, and its ten matching rows](docs/images/workspace.png)
 
+## Install on Windows
+
+Download the `windows-x64-setup.exe` file from the [latest release](https://github.com/OutOfStack/rilo/releases/latest) and run it. It installs Rilo in `C:\Program Files\Rilo` and needs administrator rights. The installer is not signed yet, so Windows may show a SmartScreen warning. It downloads Microsoft's WebView2 runtime if Windows does not have it.
+
+Uninstall Rilo from Windows Settings. Saved connections, settings, and SQL drafts stay in `%LOCALAPPDATA%\Rilo`.
+
+For macOS, [build from source](CONTRIBUTING.md#build-and-run).
+
 ## Which query produced these rows?
 
 Click **L1–5** beside **Results** in the example above to select the five lines that produced the grid. If you’ve edited the query since running it, **Earlier SQL** shows the original text and leaves your edits intact.

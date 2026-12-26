@@ -109,6 +109,41 @@ header {
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
+/* Windows has no title bar. The header moves the window, and Rilo draws the buttons. */
+.frameless header {
+  app-region: drag;
+  padding-right: 144px;
+}
+.frameless header button {
+  app-region: no-drag;
+}
+#windowButtons {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  app-region: no-drag;
+}
+#windowButtons button {
+  width: 46px;
+  height: 41px;
+  border-radius: 0;
+  color: var(--ink);
+  cursor: default;
+}
+#windowButtons button:active {
+  transform: none;
+}
+#windowButtons svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.5;
+}
+#closeWindow:hover {
+  background: #c42b1c;
+  color: white;
+}
 .sep {
   height: 20px;
   width: 1px;

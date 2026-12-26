@@ -1,12 +1,12 @@
 /build/bin/
+/build/dev/
 /build/tools/
 /build/ui-test/
 /frontend/node_modules/
 /frontend/dist/
-/frontend/wailsjs/
+/frontend/bindings/
 *.syso
 .DS_Store
-/frontend/package.json.md5
 
 /AGENTS.md
 /CLAUDE.md
