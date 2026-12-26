@@ -12,6 +12,5 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   forbidOnly: !!process.env.CI,
   reporter: 'list',
-  // Installed Edge uses the same engine as WebView2 and needs no browser download.
-  use: { channel: 'msedge', viewport: { width: 1280, height: 840 }, screenshot: 'only-on-failure' },
+  use: { screenshot: 'only-on-failure' },
 })

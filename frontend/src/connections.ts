@@ -1,7 +1,7 @@
-import * as api from '../wailsjs/go/app/App'
-import { EventsOn } from '../wailsjs/runtime/runtime'
-import type { profiles, app } from '../wailsjs/go/models'
-import { $, btn, input, icon, escape as h, modal, show } from './ui'
+import * as api from './api'
+import { Events } from '@wailsio/runtime'
+import type { profiles, app } from './api'
+import { $, btn, input, icon, escape as h, modal, reason, show } from './ui'
 
 function defaultAlias(env: string, database: string, host: string) {
   return (env ? env + ' · ' : '') + database + ' @ ' + host
@@ -24,7 +24,7 @@ export function connections(
   const databases = $('databases')
   let list: profiles.Profile[] = []
   async function refresh() {
-    list = await api.Profiles()
+    list = (await api.Profiles()) ?? []
     draw()
   }
   function postgresBadge(id: string) {
@@ -74,7 +74,7 @@ export function connections(
     changed(id)
     draw()
   }
-  EventsOn('idle-disconnect', (token: string) => {
+  Events.On('idle-disconnect', ({ data: token }) => {
     for (const [id, c] of live) if (c.Token === token) offline(id)
   })
   function openProfile(p: profiles.Profile) {
@@ -252,7 +252,7 @@ export function connections(
       const pass = input('password').value
       const controls = document.querySelectorAll<
         HTMLInputElement | HTMLButtonElement | HTMLSelectElement
-      >('dialog :is(input, select, button):enabled')
+      >('dialog :is(input, select, button):enabled:not(#windowButtons *)')
       controls.forEach((c) => (c.disabled = true))
       modal.oncancel = (e) => e.preventDefault()
       feedback.className = 'notice'
@@ -262,7 +262,7 @@ export function connections(
         await submit(action, pass)
       } catch (err) {
         feedback.className = 'error'
-        feedback.textContent = String(err)
+        feedback.textContent = reason(err)
       } finally {
         modal.oncancel = null
         controls.forEach((c) => (c.disabled = false))

@@ -30,8 +30,21 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
       # Build first. It installs npm packages and generates the bindings that lint needs.
-      - run: make build
+      - run: make installer
       - run: make test
       - run: make lint
+      - name: Install and uninstall
+        shell: pwsh
+        run: |
+          $app = "$env:ProgramFiles\Rilo"
+          function Invoke-Setup($file) {
+            $p = Start-Process $file '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+            if ($p.ExitCode) { throw "$file exited with $($p.ExitCode)" }
+          }
+          Invoke-Setup (Get-Item build/bin/*-setup.exe).FullName
+          foreach ($file in 'Rilo.exe', 'skills\rilo\SKILL.md') {
+            if (-not (Test-Path "$app\$file")) { throw "$file is not in $app" }
+          }
+          Invoke-Setup "$app\unins000.exe"
+          if (Test-Path "$app\Rilo.exe") { throw 'Rilo.exe is still installed' }

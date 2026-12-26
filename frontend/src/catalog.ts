@@ -1,6 +1,5 @@
-import * as api from '../wailsjs/go/app/App'
-import type { app, postgres } from '../wailsjs/go/models'
-import { ClipboardSetText } from '../wailsjs/runtime/runtime'
+import * as api from './api'
+import type { app, postgres } from './api'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 
 const filter = input('filter'),
@@ -10,7 +9,7 @@ const filter = input('filter'),
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
 const qualified = (o: postgres.Relation) => quote(o.Schema) + '.' + quote(o.Name)
 
-const catalogs = new WeakMap<app.Connection, Promise<postgres.Relation[]>>()
+const catalogs = new WeakMap<app.Connection, Promise<postgres.Relation[] | null>>()
 
 export function catalog(
   connection: app.Connection | undefined,
@@ -162,7 +161,7 @@ export function catalog(
   }
   $('context').onclick = async () => {
     const { name, d } = await inspect()
-    const text = name + ' (\n  ' + d.Fields.join(',\n  ') + '\n)'
+    const text = name + ' (\n  ' + d.Fields!.join(',\n  ') + '\n)'
     show(
       'Copy schema',
       '<p>Review object names and types before sharing.</p><pre>' +
@@ -170,7 +169,7 @@ export function catalog(
         '</pre><button id="copy" class="primary push">Copy</button>',
     )
     $('copy').onclick = async () => {
-      if (!(await ClipboardSetText(text))) throw Error('Clipboard unavailable')
+      await api.Copy(text)
       modal.close()
     }
   }
@@ -178,7 +177,7 @@ export function catalog(
     const { o, name, d } = await inspect()
     const queries = new Map([['SELECT', 'SELECT * FROM ' + name + ' LIMIT 50;']])
     if (d.DDL) queries.set('DDL', d.DDL)
-    if (['r', 'p'].includes(o.Kind) && d.Names.length) {
+    if (['r', 'p'].includes(o.Kind) && d.Names?.length) {
       queries.set(
         'INSERT',
         `INSERT INTO ${name} (${d.Names.join(', ')})\nVALUES (${d.Names.map((_, i) => '$' + (i + 1)).join(', ')});`,

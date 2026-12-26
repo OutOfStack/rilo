@@ -1,4 +1,4 @@
-//go:build dev
+//go:build uitest
 
 package app
 
@@ -30,6 +30,10 @@ func init() {
 		confirm: func(title, message string) (bool, error) {
 			err := os.WriteFile(answer+".asked", []byte(title+"\n"+message), 0600) //nolint:gosec // The UI tests set this path.
 			return err == nil, err
+		},
+		// Keep the user's clipboard intact.
+		copy: func(text string) bool {
+			return os.WriteFile(answer+".copied", []byte(text), 0600) == nil //nolint:gosec // The UI tests set this path.
 		},
 	}
 }

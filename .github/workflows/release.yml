@@ -1,0 +1,36 @@
+name: Release
+
+# Publish a release with a tag such as v0.1.0. The installer is attached a few minutes later.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag
+        run: '[[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a tag such as v0.1.0, not $TAG"; exit 1; }'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # A release must not reuse files that another workflow cached.
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: make installer VERSION="${TAG#v}"
+      - run: gh release upload "$TAG" "build/bin/Rilo-${TAG#v}-windows-x64-setup.exe" --clobber
