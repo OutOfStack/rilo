@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -20,16 +21,15 @@ func Test_Drafts_SkipsLockedFile(t *testing.T) {
 		}
 	}
 	locked := "1700000000000-1_" + profileID + ".sql"
-	name, err := syscall.UTF16PtrFromString(filepath.Join(store.Dir, "drafts", locked))
+	f, err := os.Open(filepath.Join(store.Dir, "drafts", locked)) //nolint:gosec // The path is in the test folder.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Sharing mode 0 blocks every other reader.
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		t.Fatal(err)
+	defer func() { _ = f.Close() }()
+	// Lock the contents. On CI, an administrator could still open a file that denied sharing.
+	if ok, _, e := syscall.NewLazyDLL("kernel32.dll").NewProc("LockFile").Call(f.Fd(), 0, 0, 1, 0); ok == 0 {
+		t.Fatal(e)
 	}
-	defer syscall.CloseHandle(handle)
 	saved, err := a.Drafts()
 	if err != nil || len(saved.Drafts) != 1 || saved.Drafts[0].ID != "1700000000000-2" || len(saved.Unreadable) != 1 || saved.Unreadable[0] != locked {
 		t.Fatal(saved, err)
