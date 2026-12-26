@@ -4,8 +4,8 @@ import { tags } from '@lezer/highlight'
 import { PostgreSQL, sql } from '@codemirror/lang-sql'
 import { EditorState, Prec } from '@codemirror/state'
 import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
-import * as api from '../wailsjs/go/app/App'
-import type { postgres } from '../wailsjs/go/models'
+import * as api from './api'
+import type { postgres } from './api'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 import { scope } from './scope'
 import { changed, discard, settings } from './drafts'
@@ -225,11 +225,11 @@ function renderResults() {
   )
   sets.hidden = results.length < 2
   sets.selectedIndex = index
-  btn('exportData').disabled = !r?.Columns.length || !!running
+  btn('exportData').disabled = !r?.Columns!.length || !!running
   $('count').textContent =
     (running ? 'Running…  ' : '') +
     (out
-      ? (r?.Columns.length ? r.Rows.length + ' rows · ' : '') +
+      ? (r?.Columns!.length ? r.Rows!.length + ' rows · ' : '') +
         out.Elapsed +
         ' ms' +
         (r?.Truncated ? ' · Preview limited' : '')
@@ -237,7 +237,7 @@ function renderResults() {
   const grid = $('grid')
   grid.innerHTML =
     (out?.Error ? '<div role="alert" class="message error">' + h(out.Error) + '</div>' : '') +
-    (r?.Columns.length
+    (r?.Columns!.length
       ? table(r)
       : r?.Tag
         ? '<div class="message">' + h(r.Tag) + '</div>'
@@ -310,11 +310,11 @@ $('cancel').onclick = () => api.Cancel(token, current.id, current.running!)
 $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
 $('exportData').onclick = () => {
-  const result = current.out!.Results[current.index]
+  const result = current.out!.Results![current.index]
   show(
     'Export loaded rows',
     '<p>' +
-      result.Rows.length +
+      result.Rows!.length +
       ' rows' +
       (result.Truncated ? ' from a limited preview' : '') +
       '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.</p><div class="row"><button id="csv" class="outline push">CSV</button><button id="jsonl" class="primary">JSON Lines</button></div>',
@@ -333,7 +333,7 @@ $('activity').onclick = async () => {
   show(
     'Activity · ' + $('database').textContent,
     '<div class="wideTable">' +
-      table(out.Results[0]) +
+      table(out.Results![0]) +
       '</div><p>Current client sessions visible to your role. Rilo uses a separate session for metadata.</p>',
   )
 }
@@ -408,15 +408,15 @@ $('settings').onclick = () => settings(tabs, db.picker)
 async function restore() {
   activate(createTab('', ''))
   const [, saved] = await Promise.all([db.ready, api.Drafts()])
-  for (const draft of saved.Drafts) {
+  for (const draft of saved.Drafts!) {
     tabs.push(createTab(draft.ProfileID, draft.SQL, '', draft.ID))
   }
   if (tabs.length) activate(tabs[0])
-  if (saved.Unreadable.length)
+  if (saved.Unreadable!.length)
     show(
       'Some SQL drafts could not be opened',
       '<p>The files are still in your autosave folder. Close any program using them, then restart Rilo.</p><pre>' +
-        h(saved.Unreadable.join('\n')) +
+        h(saved.Unreadable!.join('\n')) +
         '</pre>',
     )
 }

@@ -2,7 +2,18 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connect, expect, fillConnection, rows, run, seed, tab, test, write } from './app.mjs'
+import {
+  close,
+  connect,
+  expect,
+  fillConnection,
+  rows,
+  run,
+  seed,
+  tab,
+  test,
+  write,
+} from './app.mjs'
 
 const dialog = (page) => page.locator('#modal')
 const feedback = (page) => page.locator('#feedback')
@@ -468,16 +479,12 @@ test.describe('Objects', () => {
 
   test('OBJ-04 Copy schema copies names and types only', async ({ page, rilo }) => {
     await connect(page, rilo)
-    // Keep the user's clipboard intact.
-    await page.evaluate(() => {
-      window.runtime.ClipboardSetText = async (text) => ((window.copied = text), true)
-    })
     await find(page, 'rilo_ui.items')
     await button(page, 'Actions for items').click()
     await button(page, 'Copy schema…').click()
     await button(dialog(page), 'Copy').click()
     await expect(dialog(page)).toBeHidden()
-    const copied = await page.evaluate(() => window.copied)
+    const copied = rilo.copied()
     expect(copied).toMatch(/^"rilo_ui"\."items" \(\n[\s\S]*integer[\s\S]*\n\)$/)
     expect(copied).not.toContain('bolt')
   })
@@ -623,15 +630,14 @@ test.describe('Tabs, drafts and settings', () => {
     writeFileSync(join(rilo.profiles, 'drafts'), '')
     await connect(page, rilo)
     await write(page, 'SELECT 1;')
-    await page.evaluate(() => window.runtime.Quit())
+    await close(page)
     await expect(page.locator('#heading')).toHaveText('SQL drafts could not be saved')
     await button(dialog(page), 'Close').click()
     await expect(page.locator('.cm-content')).toHaveText('SELECT 1;')
     await expect(page.locator('#saveState')).toHaveText('Autosave failed')
-    await page.evaluate(() => window.runtime.Quit())
+    await close(page)
     const exited = rilo.exited()
-    // Rilo's hidden window repeats the request, which redraws the dialog under a real click.
-    await button(dialog(page), 'Quit without saving').dispatchEvent('click')
+    await button(dialog(page), 'Quit without saving').click()
     await exited
   })
 
@@ -668,7 +674,7 @@ test.describe('Tabs, drafts and settings', () => {
       await write(page, sql)
     }
     await page.waitForTimeout(250)
-    await page.evaluate(() => window.runtime.Quit())
+    await close(page)
     await expect(page.locator('#heading')).toHaveText('SQL drafts could not be saved')
     expect(readFileSync(join(folder, second), 'utf8')).toBe('SELECT 20;')
   })
@@ -691,13 +697,12 @@ test.describe('Tabs, drafts and settings', () => {
     page,
     rilo,
   }) => {
-    const option = dialog(page).getByLabel(
-      'Disconnect the previous database when connecting to another',
-    )
+    const option = () =>
+      dialog(page).getByLabel('Disconnect the previous database when connecting to another')
     await button(page, 'Settings').click()
-    await expect(option).not.toBeChecked()
+    await expect(option()).not.toBeChecked()
     await expect(page.locator('#folderPath')).toHaveText(join(rilo.profiles, 'drafts'))
-    await option.check()
+    await option().check()
     await button(dialog(page), 'Save settings').click()
     await connect(page, rilo, { alias: 'First' })
     await connect(page, rilo, { alias: 'Second' })
@@ -706,7 +711,7 @@ test.describe('Tabs, drafts and settings', () => {
     await rilo.quit()
     await rilo.start()
     await button(page, 'Settings').click()
-    await expect(option).toBeChecked()
+    await expect(option()).toBeChecked()
   })
 
   test('SET-02 SQL files are saved in the chosen folder', async ({ page, rilo }) => {
@@ -751,5 +756,24 @@ test.describe('Tabs, drafts and settings', () => {
     const side = page.getByRole('separator', { name: 'Object browser width' })
     await side.press('ArrowRight')
     await expect(side).toHaveAttribute('aria-valuenow', '250')
+  })
+
+  test('LAY-02 the window buttons work, also over a dialog', async ({ page, rilo }) => {
+    // The page keeps its emulated size, but outerWidth is the real window's.
+    const width = () => page.evaluate(() => outerWidth)
+    const normal = await width()
+    const toggle = async () => {
+      await button(page, 'Maximize').click()
+      await expect.poll(width).toBeGreaterThan(normal)
+      await button(page, 'Restore').click()
+      await expect.poll(width).toBe(normal)
+      await expect(button(page, 'Maximize')).toBeVisible()
+    }
+    await toggle()
+    await page.locator('#settings').click()
+    await toggle()
+    await page.keyboard.press('Escape')
+    await expect(dialog(page)).toBeHidden()
+    await rilo.quit()
   })
 })

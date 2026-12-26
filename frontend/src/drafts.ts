@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state'
-import * as api from '../wailsjs/go/app/App'
-import { EventsOn, Quit } from '../wailsjs/runtime/runtime'
-import { $, btn, escape as h, input, modal, show } from './ui'
+import * as api from './api'
+import { Application, Events } from '@wailsio/runtime'
+import { $, btn, escape as h, input, modal, reason, show } from './ui'
 
 interface DraftTab {
   id: string
@@ -51,7 +51,7 @@ function flush() {
     saving = writeDrafts()
       .catch((err) => {
         status.textContent = 'Autosave failed'
-        status.title = String(err)
+        status.title = reason(err)
         throw err
       })
       .finally(() => {
@@ -64,7 +64,7 @@ function flush() {
 setInterval(() => {
   void flush()?.catch(() => {})
 }, 3 * 60_000)
-EventsOn('flush-drafts', async () => {
+Events.On('flush-drafts', async () => {
   try {
     do {
       await flush()
@@ -72,17 +72,17 @@ EventsOn('flush-drafts', async () => {
   } catch (err) {
     show(
       'SQL drafts could not be saved',
-      `<p class="error">${h(String(err))}</p><p>Close this message to keep working, or quit and lose the unsaved SQL.</p><button id="abandon" class="outline danger push">Quit without saving</button>`,
+      `<p class="error">${h(reason(err))}</p><p>Close this message to keep working, or quit and lose the unsaved SQL.</p><button id="abandon" class="outline danger push">Quit without saving</button>`,
     )
     $('abandon').onclick = async () => {
       modal.close()
       abandoned = true
       await setDirty(false)
-      Quit()
+      void Application.Quit()
     }
     return
   }
-  Quit()
+  void Application.Quit()
 })
 
 export async function discard(t: DraftTab) {

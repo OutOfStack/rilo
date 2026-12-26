@@ -29,6 +29,7 @@ var (
 	errGuardedImport    = errors.New("read-only mode blocks imports")
 	errTableRequired    = errors.New("select a writable table")
 	errColumnName       = errors.New("invalid column name")
+	errClipboard        = errors.New("clipboard unavailable")
 	errGuideMissing     = errors.New("usage guide missing")
 )
 
@@ -39,6 +40,14 @@ func (a *App) EditAdvanced(id string) error {
 		return err
 	}
 	return openFile(path, false)
+}
+
+// Copy puts text on the system clipboard.
+func (a *App) Copy(text string) error {
+	if !a.dialogs.copy(text) {
+		return errClipboard
+	}
+	return nil
 }
 
 // ShowGuide reveals the bundled usage guide in the system file manager.
@@ -53,7 +62,7 @@ func (a *App) ShowGuide() error {
 	}
 	path := filepath.Join(base, "skills", "rilo", "SKILL.md")
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("%w at %s. Run wails build to package it", errGuideMissing, path)
+		return fmt.Errorf("%w at %s. Run make build to package it", errGuideMissing, path)
 	}
 	return openFile(path, true)
 }
