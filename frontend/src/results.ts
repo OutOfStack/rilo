@@ -1,8 +1,10 @@
-import type { postgres } from './api'
+import type { engine } from './api'
 import { escape as h } from './ui'
 
-export function table(r: postgres.Result) {
-  const numeric = r.Columns!.map((c) => /^(int[248]|numeric|float[48]|oid)$/.test(c.Type))
+export function table(r: engine.Result) {
+  const numeric = r.Columns!.map((c) =>
+    /^((big|small|tiny)?int(eger|\d)?|numeric|decimal|real|double|float\d?|oid)\b/.test(c.Type),
+  )
   const headers = r
     .Columns!.map(
       (c, i) =>

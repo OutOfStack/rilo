@@ -23,9 +23,10 @@ func init() {
 		return strings.TrimSpace(string(data)), err
 	}
 	testDialogs = fileDialogs{
-		folder:  pick,
-		save:    func(string) (string, error) { return pick() },
-		openCSV: pick,
+		folder:       pick,
+		save:         func(string) (string, error) { return pick() },
+		openCSV:      pick,
+		openDatabase: pick,
 		// Approve and record the question so a test can check it.
 		confirm: func(title, message string) (bool, error) {
 			err := os.WriteFile(answer+".asked", []byte(title+"\n"+message), 0600) //nolint:gosec // The UI tests set this path.

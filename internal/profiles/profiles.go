@@ -22,8 +22,9 @@ import (
 var (
 	errInvalidID        = errors.New("invalid connection ID")
 	errRequiredFields   = errors.New("enter a host, database and username")
+	errDatabaseFile     = errors.New("choose a database file with its full path")
+	errEngine           = errors.New("unknown database engine")
 	errEndpoint         = errors.New("use a hostname or IP address and a valid port")
-	errProductionGuard  = errors.New("production connections require read-only mode")
 	errEnvironment      = errors.New("choose Local, Test, Prod or leave the environment blank")
 	errIdleTimeout      = errors.New("idle_timeout_minutes must be between 0 and 1440")
 	errTimeoutRange     = errors.New("connect timeout must be 1–60 seconds and query timeout 1–3600 seconds")
@@ -42,9 +43,14 @@ var (
 	errInvalidSettings  = errors.New("check for unknown or invalid settings")
 )
 
+// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
+const SQLite = "sqlite"
+
 // Profile holds connection settings that can be stored outside the credential vault.
+// An empty Engine is PostgreSQL.
 type Profile struct {
 	ID          string
+	Engine      string
 	Alias       string
 	Environment string
 	Host        string
@@ -104,13 +110,16 @@ func (p Profile) name() string {
 		return alias
 	}
 	name := p.Database + " @ " + p.Host
+	if p.Engine == SQLite {
+		name = filepath.Base(p.Database)
+	}
 	if p.Environment != "" {
 		return p.Environment + " · " + name
 	}
 	return name
 }
 
-// Validate checks the endpoint and enforces the environment’s connection policy.
+// Validate checks the endpoint and the environment label.
 func (p Profile) Validate() error {
 	if !validID(p.ID) {
 		return errInvalidID
@@ -118,6 +127,25 @@ func (p Profile) Validate() error {
 	if strings.ContainsAny(p.Alias, "\x00\n\r") {
 		return errInvalidAlias
 	}
+	switch p.Environment {
+	case "", "Local", "Test", "Prod":
+	default:
+		return errEnvironment
+	}
+	switch p.Engine {
+	case "":
+		return p.validateServer()
+	case SQLite:
+		if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
+			return errDatabaseFile
+		}
+		return nil
+	default:
+		return errEngine
+	}
+}
+
+func (p Profile) validateServer() error {
 	for _, v := range []string{p.Host, p.Database, p.Username} {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\n\r") {
 			return errRequiredFields
@@ -126,16 +154,15 @@ func (p Profile) Validate() error {
 	if p.Port == 0 || strings.ContainsAny(p.Host, " /\\,\t@?#") {
 		return errEndpoint
 	}
-	switch p.Environment {
-	case "", "Local", "Test":
-	case "Prod":
-		if !p.Guard {
-			return errProductionGuard
-		}
-	default:
-		return errEnvironment
-	}
 	return nil
+}
+
+// Address names the target for messages.
+func (p Profile) Address() string {
+	if p.Engine == SQLite {
+		return p.Database
+	}
+	return fmt.Sprintf("%s @ %s:%d / %s", p.Username, p.Host, p.Port, p.Database)
 }
 
 // Store persists profiles under Dir and keeps remembered passwords in the OS vault.
@@ -185,19 +212,23 @@ func WriteFile(path string, write func(io.Writer) error) error {
 	return os.Rename(file.Name(), path)
 }
 
-const template = `connect_timeout_seconds = 8
+const timeouts = `connect_timeout_seconds = 8
 query_timeout_seconds = 60
 # Set to 0 to keep idle connections open.
 idle_timeout_minutes = 30
-# ca_file = "/path/to/your-ca.pem"
+`
+
+const sqliteTemplate = "# Also limits the wait for a file that another program has locked.\n" + timeouts
+
+const template = timeouts + `# ca_file = "/path/to/your-ca.pem"
 
 [postgres]
 application_name = "Rilo"
 # search_path = ["public", "billing"]
 `
 
-// Advanced creates the TOML template on first use and returns its path.
-func (s Store) Advanced(id string) (string, error) {
+// Advanced creates the engine's TOML template on first use and returns its path.
+func (s Store) Advanced(id, engine string) (string, error) {
 	if !validID(id) {
 		return "", errInvalidID
 	}
@@ -217,7 +248,11 @@ func (s Store) Advanced(id string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	_, e = f.WriteString(template)
+	text := template
+	if engine == SQLite {
+		text = sqliteTemplate
+	}
+	_, e = f.WriteString(text)
 	if closeErr := f.Close(); e == nil {
 		e = closeErr
 	}
@@ -250,6 +285,9 @@ func (s Store) resolve(p Profile) (Target, error) {
 	}
 	if t.ConnectSeconds < 1 || t.ConnectSeconds > 60 || t.QuerySeconds < 1 || t.QuerySeconds > 3600 {
 		return t, errTimeoutRange
+	}
+	if p.Engine == SQLite {
+		return t, nil // The remaining settings are for servers.
 	}
 	if strings.ContainsRune(t.Postgres.Application, 0) {
 		return t, errApplicationName

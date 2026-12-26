@@ -1,5 +1,5 @@
 import * as api from './api'
-import type { app, postgres } from './api'
+import type { app, engine } from './api'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 
 const filter = input('filter'),
@@ -7,9 +7,9 @@ const filter = input('filter'),
   actions = $('actions'),
   split = $('split')
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
-const qualified = (o: postgres.Relation) => quote(o.Schema) + '.' + quote(o.Name)
+const qualified = (o: engine.Relation) => quote(o.Schema) + '.' + quote(o.Name)
 
-const catalogs = new WeakMap<app.Connection, Promise<postgres.Relation[] | null>>()
+const catalogs = new WeakMap<app.Connection, Promise<engine.Relation[] | null>>()
 
 export function catalog(
   connection: app.Connection | undefined,
@@ -18,14 +18,14 @@ export function catalog(
 ) {
   actions.hidePopover()
   const token = connection?.Token || ''
-  let items: postgres.Relation[] = []
+  let items: engine.Relation[] = []
   const expanded = new Set([connection?.Info.Schema || ''])
-  let selected: postgres.Relation | undefined
+  let selected: engine.Relation | undefined
   filter.value = ''
   filter.disabled = btn('toggle').disabled = btn('refresh').disabled = !token
   function draw() {
     const search = filter.value.toLowerCase().trim()
-    const groups = new Map<string, postgres.Relation[]>()
+    const groups = new Map<string, engine.Relation[]>()
     for (const o of items) {
       if (!(o.Schema + '.' + o.Name).toLowerCase().includes(search)) continue
       if (!groups.has(o.Schema)) groups.set(o.Schema, [])
@@ -99,7 +99,7 @@ export function catalog(
       }
     }
   }
-  function preview(o: postgres.Relation) {
+  function preview(o: engine.Relation) {
     actions.hidePopover()
     newTab('SELECT * FROM ' + qualified(o) + ' LIMIT 50;', o.Name, true)
   }
@@ -182,11 +182,12 @@ export function catalog(
         'INSERT',
         `INSERT INTO ${name} (${d.Names.join(', ')})\nVALUES (${d.Names.map((_, i) => '$' + (i + 1)).join(', ')});`,
       )
+      // In SQLite, false can be the name of a column.
       queries.set(
         'UPDATE',
-        `UPDATE ${name}\nSET ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE false;`,
+        `UPDATE ${name}\nSET ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE 1 = 0;`,
       )
-      queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE false;')
+      queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE 1 = 0;')
     }
     show(
       'Generate SQL',

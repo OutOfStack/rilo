@@ -8,14 +8,12 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/outofstack/rilo/internal/engine"
 )
 
-// Relation identifies a catalog object by schema, name and PostgreSQL relation kind.
-type Relation struct{ Schema, Name, Kind string }
-
 // Catalog returns user schemas and relations, including empty schemas.
-func Catalog(ctx context.Context, c *pgx.Conn) ([]Relation, error) {
-	rows, err := c.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,'')
+func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
+	rows, err := c.pg.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,'')
  FROM pg_catalog.pg_namespace n LEFT JOIN pg_catalog.pg_class c
  ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v','m','f')
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
@@ -23,25 +21,15 @@ func Catalog(ctx context.Context, c *pgx.Conn) ([]Relation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[Relation])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[engine.Relation])
 }
 
-// Details separates shareable field types from defaults, constraints and index definitions.
-type Details struct {
-	Fields      []string
-	Names       []string
-	Columns     []string
-	Constraints []string
-	Indexes     []string
-	DDL         string
-}
-
-// DetailsFor reads catalog metadata and prepares a DDL draft when supported.
-func DetailsFor(ctx context.Context, c *pgx.Conn, obj Relation) (Details, error) {
-	var d Details
+// Details reads catalog metadata and prepares a DDL draft when supported.
+func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details, error) {
+	var d engine.Details
 	name := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
 	var kind, view string
-	err := c.QueryRow(ctx, `SELECT relkind::text,
+	err := c.pg.QueryRow(ctx, `SELECT relkind::text,
  ARRAY(SELECT quote_ident(attname)||' '||format_type(atttypid,atttypmod)
  FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attnum>0 AND NOT attisdropped ORDER BY attnum),
  ARRAY(SELECT quote_ident(attname) FROM pg_catalog.pg_attribute
@@ -77,10 +65,16 @@ func DetailsFor(ctx context.Context, c *pgx.Conn, obj Relation) (Details, error)
 	return d, nil
 }
 
-// ActivitySQL lists client sessions in this database without including query text.
-const ActivitySQL = `SELECT pid, usename AS username, application_name AS application,
- client_addr AS client, coalesce(state, 'restricted') AS state,
- date_trunc('second',clock_timestamp()-state_change) AS duration
+// Activity lists client sessions visible to the connected role.
+func (c *Conn) Activity(ctx context.Context) engine.Outcome {
+	return c.run(ctx, []string{activitySQL}, 500, true)
+}
+
+// Sessions in this database without their query text.
+const activitySQL = `SELECT pid, usename AS username, application_name AS application,
+ client_addr AS client, date_trunc('second',clock_timestamp()-backend_start) AS connected,
+ coalesce(state, 'restricted') AS state,
+ date_trunc('second',clock_timestamp()-state_change) AS "in state"
  FROM pg_catalog.pg_stat_activity
  WHERE datname=current_database() AND backend_type='client backend'
  ORDER BY pid`

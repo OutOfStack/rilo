@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
 )
 
 // The UI tests attach Playwright to the webview. Release builds leave this file out.
@@ -22,7 +23,7 @@ func init() {
 			window.ShowInactive = true
 			window.InitialPosition = application.WindowXY
 			window.X, window.Y = -20000, -20000
-			window.Windows.HiddenOnTaskbar = true
+			window.Windows.ExStyle = w32.WS_EX_CONTROLPARENT | w32.WS_EX_TOOLWINDOW | w32.WS_EX_NOACTIVATE
 		}
 	}
 }

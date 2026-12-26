@@ -12,11 +12,12 @@ import (
 const WindowName = "main"
 
 type fileDialogs struct {
-	folder  func() (string, error)
-	save    func(name string) (string, error)
-	openCSV func() (string, error)
-	confirm func(title, message string) (bool, error)
-	copy    func(text string) bool
+	folder       func() (string, error)
+	save         func(name string) (string, error)
+	openCSV      func() (string, error)
+	openDatabase func() (string, error)
+	confirm      func(title, message string) (bool, error)
+	copy         func(text string) bool
 }
 
 // testDialogs replaces the native dialogs in UI test builds.
@@ -64,6 +65,15 @@ func nativeDialogs() fileDialogs {
 			return picked(dialogs.OpenFileWithOptions(&application.OpenFileDialogOptions{
 				Title: "Append CSV rows", CanChooseFiles: true, Window: window,
 				Filters: []application.FileFilter{{DisplayName: "CSV files", Pattern: "*.csv"}},
+			}).PromptForSingleSelection())
+		},
+		openDatabase: func() (string, error) {
+			return picked(dialogs.OpenFileWithOptions(&application.OpenFileDialogOptions{
+				Title: "Choose a SQLite database", CanChooseFiles: true, Window: window,
+				Filters: []application.FileFilter{
+					{DisplayName: "SQLite databases", Pattern: "*.db;*.sqlite;*.sqlite3;*.db3"},
+					{DisplayName: "All files", Pattern: "*.*"},
+				},
 			}).PromptForSingleSelection())
 		},
 		confirm: func(title, message string) (bool, error) {

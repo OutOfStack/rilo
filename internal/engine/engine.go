@@ -1,0 +1,103 @@
+// Package engine defines what the desktop client needs from every database engine.
+package engine
+
+import (
+	"context"
+	"iter"
+)
+
+// Conn is one database session. Callers must not use it concurrently.
+type Conn interface {
+	// Run executes statements in order and keeps up to limit rows of each result.
+	// Read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
+	Run(ctx context.Context, statements []string, limit int) Outcome
+	Catalog(ctx context.Context) ([]Relation, error)
+	Details(ctx context.Context, obj Relation) (Details, error)
+	// Activity lists the client sessions of the connected server.
+	Activity(ctx context.Context) Outcome
+	// Append inserts text rows in one transaction and returns their number. Table and columns are quoted.
+	Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (int, error)
+	InTransaction() bool
+	Closed() bool
+	Close(ctx context.Context)
+}
+
+// Info describes the verified database and the session used to connect.
+type Info struct {
+	Version  string
+	User     string
+	Database string
+	Schema   string
+	PID      uint32
+	Latency  int64
+}
+
+// Relation identifies a catalog object. Kind is r (table), p (partitioned table), v (view),
+// m (materialized view) or f (foreign table). It is empty for a schema without objects.
+type Relation struct{ Schema, Name, Kind string }
+
+// Details separates shareable field types from defaults, constraints and index definitions.
+type Details struct {
+	Fields      []string
+	Names       []string
+	Columns     []string
+	Constraints []string
+	Indexes     []string
+	DDL         string
+}
+
+// Column describes a result field and its database type.
+type Column struct{ Name, Type string }
+
+// Result holds one statement’s preview. A nil cell represents SQL NULL.
+type Result struct {
+	Columns   []Column
+	Rows      [][]*string
+	Tag       string
+	Truncated bool
+}
+
+// Outcome records the results and final session state for a run.
+// Tx is I (idle), T (in a transaction) or E (failed transaction).
+type Outcome struct {
+	Results []Result
+	Error   string
+	Tx      string
+	Elapsed int64
+	Closed  bool
+}
+
+const (
+	// MaxResults bounds the statement results shown for one run.
+	MaxResults = 100
+	// The results of one run share this limit, so a script cannot exhaust memory.
+	maxBytes = 20 << 20
+)
+
+// Preview bounds the rows kept from one run.
+type Preview struct{ rows, bytes int }
+
+// NewPreview keeps up to rows of each result.
+func NewPreview(rows int) *Preview { return &Preview{rows: rows, bytes: maxBytes} }
+
+// Keep appends row to r, or marks r as truncated and returns false.
+func (p *Preview) Keep(r *Result, row []*string) bool {
+	if len(r.Rows) >= p.rows || p.bytes <= 0 {
+		r.Truncated = true
+		return false
+	}
+	// Besides its text, a value needs a pointer and a string header, and a row needs a slice header.
+	size := 24
+	for _, v := range row {
+		size += 24
+		if v != nil {
+			size += len(*v)
+		}
+	}
+	if p.bytes -= size; p.bytes < 0 {
+		r.Truncated = true
+		return false
+	}
+	r.Rows = append(r.Rows, row)
+	return true
+}

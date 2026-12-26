@@ -5,14 +5,14 @@ import (
 	"testing"
 
 	"github.com/outofstack/rilo/internal/app"
-	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine"
 )
 
 func TestCSVExport(t *testing.T) {
 	t.Parallel()
 	number, formula, spaced := "-5", "=1+1", " -A1"
-	r := postgres.Result{
-		Columns: []postgres.Column{{Name: "x"}},
+	r := engine.Result{
+		Columns: []engine.Column{{Name: "x"}},
 		Rows:    [][]*string{{&number}, {nil}, {&formula}, {&spaced}},
 	}
 	var out bytes.Buffer
@@ -27,8 +27,8 @@ func TestCSVExport(t *testing.T) {
 func TestJSONLinesExport(t *testing.T) {
 	t.Parallel()
 	label, empty, number := "a\nb", "", "12345678901234567890.1200"
-	result := postgres.Result{
-		Columns: []postgres.Column{{Name: "value"}, {Name: "label"}},
+	result := engine.Result{
+		Columns: []engine.Column{{Name: "value"}, {Name: "label"}},
 		Rows:    [][]*string{{&number, &label}, {nil, &empty}},
 	}
 	var out bytes.Buffer

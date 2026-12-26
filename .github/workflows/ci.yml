@@ -38,13 +38,29 @@ jobs:
         shell: pwsh
         run: |
           $app = "$env:ProgramFiles\Rilo"
-          function Invoke-Setup($file) {
+          $setup = (Get-Item build/bin/*-setup.exe).FullName
+          function Invoke-Setup($file, [switch]$Refused) {
             $p = Start-Process $file '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-            if ($p.ExitCode) { throw "$file exited with $($p.ExitCode)" }
+            if ([bool]$p.ExitCode -ne $Refused) { throw "$file exited with $($p.ExitCode)" }
           }
-          Invoke-Setup (Get-Item build/bin/*-setup.exe).FullName
+          function Use-Rilo($file, $action) {
+            $p = Start-Process $file -PassThru
+            Start-Sleep 5
+            if ($p.HasExited) { throw "$file did not stay open" }
+            & $action
+            $p | Stop-Process -Force
+            $p.WaitForExit()
+          }
+          Invoke-Setup $setup
           foreach ($file in 'Rilo.exe', 'skills\rilo\SKILL.md') {
             if (-not (Test-Path "$app\$file")) { throw "$file is not in $app" }
+          }
+          # Only the installed copy has to be closed.
+          Copy-Item "$app\Rilo.exe" "$env:RUNNER_TEMP\Rilo.exe"
+          Use-Rilo "$env:RUNNER_TEMP\Rilo.exe" { Invoke-Setup $setup }
+          Use-Rilo "$app\Rilo.exe" {
+            Invoke-Setup $setup -Refused
+            Invoke-Setup "$app\unins000.exe" -Refused
           }
           Invoke-Setup "$app\unins000.exe"
           if (Test-Path "$app\Rilo.exe") { throw 'Rilo.exe is still installed' }

@@ -278,7 +278,7 @@ aside {
   color: var(--sub);
   width: 15px;
 }
-.pg {
+.badge {
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -292,7 +292,7 @@ aside {
   line-height: 1;
   vertical-align: middle;
 }
-.pg.live {
+.badge.live {
   background: #336791;
   border-color: #336791;
   color: white;
@@ -577,6 +577,12 @@ article {
 }
 #exportData {
   padding: 4px 9px;
+}
+#limit {
+  width: 68px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
 }
 #count {
   font-size: 12px;
@@ -891,10 +897,18 @@ dialog:has(.wideTable) {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-#body .formHost {
+#body .formHost,
+#body .formFile {
   display: grid;
   grid-template-columns: 1fr 100px;
   gap: 14px;
+}
+#body .formFile {
+  grid-template-columns: 1fr auto;
+  align-items: end;
+}
+#body #kind {
+  width: auto;
 }
 #body .danger {
   color: #a5313e;

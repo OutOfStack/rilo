@@ -1,4 +1,4 @@
-// Package app coordinates Wails, connection profiles and PostgreSQL sessions.
+// Package app coordinates Wails, connection profiles and database sessions.
 package app
 
 import (
@@ -9,8 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine/sqlite"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -57,16 +58,37 @@ func New(store profiles.Store) *App {
 }
 
 type session struct {
-	guard  bool
-	conn   *pgx.Conn
+	conn   engine.Conn
 	run    string
 	cancel context.CancelFunc
+}
+
+func (s *session) open(ctx context.Context, t profiles.Target) (engine.Info, error) {
+	// Assign only on success. A nil *Conn inside the interface would not equal nil.
+	if t.Engine == profiles.SQLite {
+		c, info, err := sqlite.Connect(ctx, t)
+		if err == nil {
+			s.conn = c
+		}
+		return info, err
+	}
+	c, info, err := postgres.Connect(ctx, t)
+	if err == nil {
+		s.conn = c
+	}
+	return info, err
+}
+
+func (s *session) close(ctx context.Context) {
+	if s.conn != nil {
+		s.conn.Close(ctx)
+	}
 }
 
 // Connection identifies a workspace without exposing its credentials.
 type Connection struct {
 	Token string
-	Info  postgres.Info
+	Info  engine.Info
 }
 
 // NewProfile returns a fresh profile for the connection editor.
@@ -111,14 +133,15 @@ func (a *App) using(id string) bool {
 }
 
 // Test verifies a target with a temporary connection.
-func (a *App) Test(p profiles.Profile, password string) (postgres.Info, error) {
+func (a *App) Test(p profiles.Profile, password string) (engine.Info, error) {
 	t, err := a.store.Resolve(p, password)
 	if err != nil {
-		return postgres.Info{}, err
+		return engine.Info{}, err
 	}
 	ctx := context.Background()
-	c, info, err := postgres.Connect(ctx, t)
-	postgres.Close(ctx, c)
+	s := &session{}
+	info, err := s.open(ctx, t)
+	s.close(ctx)
 	return info, err
 }
 
@@ -134,27 +157,28 @@ func (a *App) Connect(p profiles.Profile, password, disconnectToken string) (Con
 		return Connection{}, err
 	}
 	ctx := context.Background()
-	c, info, err := postgres.Connect(ctx, t)
+	metadata := &session{}
+	info, err := metadata.open(ctx, t)
 	if err != nil {
 		return Connection{}, err
 	}
 	// The server accepted this password, so replace any outdated one in the vault.
 	if p.Remember && password != "" {
 		if err = a.store.Save(p, password); err != nil {
-			postgres.Close(ctx, c)
+			metadata.close(ctx)
 			return Connection{}, err
 		}
 	}
 	if disconnectToken != "" {
 		if err = a.Disconnect(disconnectToken); err != nil {
-			postgres.Close(ctx, c)
+			metadata.close(ctx)
 			return Connection{}, err
 		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	token := rand.Text()
-	a.workspaces[token] = &workspace{target: t, sessions: map[string]*session{"": {conn: c, guard: t.Guard}}, lastUsed: time.Now()}
+	a.workspaces[token] = &workspace{target: t, sessions: map[string]*session{"": metadata}, lastUsed: time.Now()}
 	return Connection{token, info}, nil
 }
 
@@ -173,7 +197,7 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 			a.mu.Unlock()
 			return nil, nil, nil, errSessionLimit
 		}
-		s = &session{guard: w.target.Guard}
+		s = &session{}
 		w.sessions[key] = s
 	}
 	if s.cancel != nil {
@@ -199,13 +223,12 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 		detached := a.workspaces[token] != w || w.sessions[key] != s
 		a.mu.Unlock()
 		if detached {
-			postgres.Close(ctx, s.conn)
+			s.close(ctx)
 		}
 	}
 	// Metadata work keeps no session state, so a lost connection is safe to replace.
-	if s.conn == nil || key == "" && s.conn.IsClosed() {
-		c, _, err := postgres.Connect(ctx, target)
-		if err != nil {
+	if s.conn == nil || key == "" && s.conn.Closed() {
+		if _, err := s.open(ctx, target); err != nil {
 			a.mu.Lock()
 			if key != "" && w.sessions[key] == s {
 				delete(w.sessions, key)
@@ -214,26 +237,29 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 			release()
 			return nil, nil, nil, err
 		}
-		s.conn = c
 	}
-	if s.conn.IsClosed() {
+	if s.conn.Closed() {
 		release()
 		return nil, nil, nil, errSessionLost
 	}
 	return ctx, s, release, nil
 }
 
-// Run executes the supplied SQL on the tab’s dedicated session.
-func (a *App) Run(token, tab, run, sql string) (postgres.Outcome, error) {
+// The grid renders every row it gets.
+// ponytail: more rows need a virtualized grid.
+const maxRows = 10_000
+
+// Run executes the supplied statements on the tab’s dedicated session and keeps up to limit rows of each result.
+func (a *App) Run(token, tab, run string, statements []string, limit int) (engine.Outcome, error) {
 	if tab == "" || run == "" {
-		return postgres.Outcome{}, errMissingRun
+		return engine.Outcome{}, errMissingRun
 	}
 	ctx, s, release, err := a.lease(token, tab, run, false)
 	if err != nil {
-		return postgres.Outcome{}, err
+		return engine.Outcome{}, err
 	}
 	defer release()
-	return postgres.Run(ctx, s.conn, sql, s.guard), nil
+	return s.conn.Run(ctx, statements, max(1, min(limit, maxRows))), nil
 }
 
 // Cancel interrupts only the matching run, even if the tab has since been reused.
@@ -272,12 +298,12 @@ func (a *App) CloseTab(token, tab string, discard bool) error {
 	}
 	delete(w.sessions, tab)
 	a.mu.Unlock()
-	postgres.Close(context.Background(), s.conn)
+	s.close(context.Background())
 	return nil
 }
 
 func inTransaction(s *session) bool {
-	return s.conn != nil && !s.conn.IsClosed() && s.conn.PgConn().TxStatus() != 'I'
+	return s.conn != nil && s.conn.InTransaction()
 }
 
 func (w *workspace) busy() error {
@@ -297,7 +323,7 @@ func (w *workspace) close(ctx context.Context) {
 		if s.cancel != nil {
 			s.cancel()
 		} else {
-			postgres.Close(ctx, s.conn)
+			s.close(ctx)
 		}
 	}
 }
@@ -321,34 +347,34 @@ func (a *App) Disconnect(token string) error {
 }
 
 // Catalog lists visible schemas and relations in the active database.
-func (a *App) Catalog(token string) ([]postgres.Relation, error) {
+func (a *App) Catalog(token string) ([]engine.Relation, error) {
 	ctx, s, done, err := a.lease(token, "", "", false)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	return postgres.Catalog(ctx, s.conn)
+	return s.conn.Catalog(ctx)
 }
 
 // Details reads columns, constraints, indexes and SQL drafts for a relation.
-func (a *App) Details(token string, obj postgres.Relation) (postgres.Details, error) {
+func (a *App) Details(token string, obj engine.Relation) (engine.Details, error) {
 	if obj.Name == "" || strings.ContainsRune(obj.Name+obj.Schema, 0) {
-		return postgres.Details{}, errInvalidObject
+		return engine.Details{}, errInvalidObject
 	}
 	ctx, s, done, err := a.lease(token, "", "", false)
 	if err != nil {
-		return postgres.Details{}, err
+		return engine.Details{}, err
 	}
 	defer done()
-	return postgres.DetailsFor(ctx, s.conn, obj)
+	return s.conn.Details(ctx, obj)
 }
 
 // Activity lists client sessions visible to the connected role.
-func (a *App) Activity(token string) (postgres.Outcome, error) {
+func (a *App) Activity(token string) (engine.Outcome, error) {
 	ctx, s, done, err := a.lease(token, "", "", false)
 	if err != nil {
-		return postgres.Outcome{}, err
+		return engine.Outcome{}, err
 	}
 	defer done()
-	return postgres.Run(ctx, s.conn, postgres.ActivitySQL, true), nil
+	return s.conn.Activity(ctx), nil
 }

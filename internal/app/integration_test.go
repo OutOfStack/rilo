@@ -3,13 +3,14 @@ package app_test
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/outofstack/rilo/internal/app"
-	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/profiles"
 	"github.com/zalando/go-keyring"
 )
@@ -53,9 +54,9 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.ServiceShutdown()
-	run := func(tab, sql string) postgres.Outcome {
+	run := func(tab, sql string) engine.Outcome {
 		t.Helper()
-		out, runErr := a.Run(w.Token, tab, "test", sql)
+		out, runErr := a.Run(w.Token, tab, "test", []string{sql}, 500)
 		if runErr != nil || out.Error != "" {
 			t.Fatalf("%v: %+v", runErr, out)
 		}
@@ -75,7 +76,7 @@ func TestPostgres(t *testing.T) {
 	}
 	schema := "rilo_" + strings.ToLower(p.ID)
 	run("a", "CREATE SCHEMA "+schema+"; CREATE TABLE "+schema+".orders (id bigint PRIMARY KEY, label text); CREATE VIEW "+schema+".current_orders AS SELECT id, label FROM "+schema+".orders; CREATE MATERIALIZED VIEW "+schema+".summary AS SELECT count(*) FROM "+schema+".orders")
-	defer a.Run(w.Token, "b", "cleanup", "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	defer a.Run(w.Token, "b", "cleanup", []string{"DROP SCHEMA IF EXISTS " + schema + " CASCADE"}, 500)
 	out = run("a", "SELECT generate_series(1,510); INSERT INTO "+schema+".orders VALUES (1,'first')")
 	if len(out.Results[0].Rows) != 500 || !out.Results[0].Truncated || out.Results[1].Tag != "INSERT 0 1" {
 		t.Fatal("bad preview or batch tag")
@@ -141,7 +142,7 @@ func TestPostgres(t *testing.T) {
 	if err != nil || activity.Error != "" || len(activity.Results[0].Rows) < 3 {
 		t.Fatal(activity, err)
 	}
-	batch, _ := a.Run(w.Token, "a", "batch", "INSERT INTO "+schema+".orders VALUES (9,'lost'); SELECT id FROM "+schema+".missing")
+	batch, _ := a.Run(w.Token, "a", "batch", []string{"INSERT INTO " + schema + ".orders VALUES (9,'lost'); SELECT id FROM " + schema + ".missing"}, 500)
 	if len(batch.Results) != 1 || !strings.Contains(batch.Error, "rolled back") {
 		t.Fatal("missing rollback warning", batch)
 	}
@@ -167,7 +168,7 @@ func TestPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.Run(secondary.Token, "a", "second", "SELECT 1"); err != nil {
+	if _, err = a.Run(secondary.Token, "a", "second", []string{"SELECT 1"}, 500); err != nil {
 		t.Fatal(err)
 	}
 	if expired := app.ExpireIdleForTest(a, time.Now().Add(31*time.Minute)); len(expired) != 1 || expired[0] != secondary.Token {
@@ -176,13 +177,13 @@ func TestPostgres(t *testing.T) {
 	if _, err = a.Catalog(secondary.Token); err == nil {
 		t.Fatal("expired token accepted")
 	}
-	failed, _ := a.Run(w.Token, "a", "failed", "select 1/0")
+	failed, _ := a.Run(w.Token, "a", "failed", []string{"select 1/0"}, 500)
 	if failed.Tx != "E" || !strings.Contains(failed.Error, codeDivisionByZero) {
 		t.Fatal(failed)
 	}
 	run("a", "ROLLBACK")
-	ch := make(chan postgres.Outcome, 1)
-	go func() { res, _ := a.Run(w.Token, "a", "slow", "SELECT pg_sleep(15)"); ch <- res }()
+	ch := make(chan engine.Outcome, 1)
+	go func() { res, _ := a.Run(w.Token, "a", "slow", []string{"SELECT pg_sleep(15)"}, 500); ch <- res }()
 	time.Sleep(250 * time.Millisecond)
 	if expired := app.ExpireIdleForTest(a, time.Now().Add(31*time.Minute)); len(expired) != 0 {
 		t.Fatal("idle timeout interrupted a running query")
@@ -215,14 +216,29 @@ func TestPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.Run(oldToken, "a", "stale", "select 1"); err == nil {
+	if _, err = a.Run(oldToken, "a", "stale", []string{"select 1"}, 500); err == nil {
 		t.Fatal("stale connection accepted")
 	}
-	for _, q := range []string{"SET default_transaction_read_only=off", "SELECT 1;COMMIT; SELECT 1", "WITH x AS (SELECT 1) SELECT * INTO guard_must_block_this_table FROM x"} {
-		res, runErr := a.Run(w.Token, "a", "denied", q)
+	for _, q := range []string{"SET default_transaction_read_only=off", "SELECT 1;COMMIT; SELECT 1", "SELECT 1; SELECT 2", "WITH x AS (SELECT 1) SELECT * INTO guard_must_block_this_table FROM x"} {
+		res, runErr := a.Run(w.Token, "a", "denied", []string{q}, 500)
 		if runErr != nil || res.Error == "" {
 			t.Fatal(q, res, runErr)
 		}
+	}
+	// Only separate items run together, each in its own read-only transaction.
+	several, err := a.Run(w.Token, "a", "several", []string{"SELECT 1", "SELECT 2", "WITH x AS (SELECT 1) SELECT * INTO nope FROM x", "SELECT 3"}, 500)
+	if err != nil || len(several.Results) != 3 || several.Tx != "I" || !strings.HasPrefix(several.Error, "Statement 3: 25006") {
+		t.Fatal(several, err)
+	}
+	several, err = a.Run(w.Token, "a", "commit", []string{"SELECT 1", "COMMIT", "DROP TABLE x"}, 500)
+	if err != nil || len(several.Results) != 1 || !strings.HasPrefix(several.Error, "Statement 2: Read-only mode blocks writes") {
+		t.Fatal(several, err)
+	}
+	many := slices.Repeat([]string{"SELECT 1"}, engine.MaxResults+1)
+	many = append(many, "SELECT 1/0")
+	several, err = a.Run(w.Token, "a", "many", many, 500)
+	if err != nil || len(several.Results) != engine.MaxResults || !strings.HasPrefix(several.Error, "Statement 102: "+codeDivisionByZero) {
+		t.Fatal(several.Error, err)
 	}
 	run("a", "select 1")
 	if closeErr := a.Disconnect(w.Token); closeErr != nil {
