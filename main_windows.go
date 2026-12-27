@@ -7,6 +7,7 @@ import (
 )
 
 func init() {
+	systemDark = w32.IsCurrentlyDarkMode
 	windowProc = func(hwnd uintptr, msg uint32, wParam, _ uintptr) (uintptr, bool) {
 		if msg == w32.WM_SIZE && wParam != w32.SIZE_MINIMIZED {
 			updateWindowMenu(hwnd, wParam == w32.SIZE_MAXIMIZED)

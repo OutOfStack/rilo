@@ -11,9 +11,11 @@ import (
 	"github.com/outofstack/rilo/internal/engine"
 )
 
-// Catalog returns user schemas and relations, including empty schemas.
+// Catalog returns user schemas and relations with their columns, including empty schemas.
 func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
-	rows, err := c.pg.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,'')
+	rows, err := c.pg.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,''),
+ ARRAY(SELECT attname::text FROM pg_catalog.pg_attribute
+ WHERE attrelid=c.oid AND attnum>0 AND NOT attisdropped ORDER BY attnum)
  FROM pg_catalog.pg_namespace n LEFT JOIN pg_catalog.pg_class c
  ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v','m','f')
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'

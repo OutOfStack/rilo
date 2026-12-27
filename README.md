@@ -22,6 +22,7 @@ Click **L1–5** beside **Results** in the example above to select the five line
 
 Drag the divider above **Results** to resize the grid, or focus it and use the up and down arrow keys. Double-click it to restore the default split.
 
+- **Type less.** The editor suggests keywords, schemas, tables, views, and columns as you type.
 - **Run just the selection.** Highlight SQL and press `Ctrl+Enter` on Windows or `⌘ Return` on macOS. With nothing selected, Rilo marks and runs the statement at the cursor. The arrow beside **Run** previews the whole script.
 - **Find an object.** Press `Ctrl+P` or `⌘ P` to search by name. Tables, views (**V**), and materialized views (**MV**) appear together under each schema. Double-click to preview up to 50 rows.
 - **Inspect or change data.** Open **…** on a table to see columns, constraints, and indexes, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. On PostgreSQL, **Activity** shows the sessions visible to your role.
@@ -32,6 +33,8 @@ Drag the divider above **Results** to resize the grid, or focus it and use the u
 Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. **PG** marks PostgreSQL and **SL** marks SQLite. A filled badge is connected and an outlined one is not.
 
 Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
+
+Rilo follows the light or dark theme of your system. Choose one yourself under **Settings → Theme**.
 
 By default, Rilo disconnects a database after 30 minutes without database activity. Set `idle_timeout_minutes` in **Edit advanced file** to change this or use `0` to disable it. In **Settings**, you can also turn on **Disconnect the previous database when connecting to another**. Existing connections stay open while queries or transactions are in progress.
 

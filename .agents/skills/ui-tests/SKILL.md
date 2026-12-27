@@ -106,6 +106,7 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | SQL-11 | Select 501 rows. Set **Row limit** to 501, then 99999, then clear it. | Shows 500 rows and **Preview limited**, then all 501. 99999 becomes 10000 and an empty field becomes 500. |
 | SQL-12 | Select NULL, an empty string, the text `NULL` and HTML. | Only the real NULL is styled as NULL. HTML appears as text. |
 | SQL-13 | Export 3 rows as CSV and as JSON Lines. | Both files are written. CSV flattens NULL and escapes `=1+1`. JSON Lines keeps NULL and empty string distinct. |
+| SQL-14 | Type `SELECT * FROM ite`, press Enter and run. Type `SELECT * FROM rilo_ui.`, then `SELECT * FROM rilo_ui.items x WHERE x.`. Add a column and type its name in an `UPDATE`. | `items` is suggested first and inserted as `rilo_ui.items`. The dots list only the three objects of that schema and the three columns. The new column is suggested. |
 
 ### SQLite
 
@@ -115,7 +116,7 @@ The tests create the database files with Node's own SQLite.
 | --- | --- | --- |
 | LITE-01 | Choose **SQLite**. Cancel **Choose file…**, then pick a file. Test, connect, run the starter query, disconnect and reconnect. | The form has no host, username, password or TLS. The alias placeholder is the file name. Badge, header and footer show SQLite and the path. **Activity** is disabled. Reconnecting asks for no password. |
 | LITE-02 | Connect with a relative path, a missing file and a text file. | Each shows its own reason. The missing file is not created. |
-| LITE-03 | Preview a table, open **Details**, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
+| LITE-03 | Preview a table, open **Details**, type an alias and a dot, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The columns are suggested. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
 | LITE-04 | In read-only mode run `DELETE` and `WITH … DELETE`. | Both are refused, **Import CSV** is disabled and the file is unchanged. |
 | LITE-05 | Run a `CREATE TRIGGER` with the cursor in it. Select a missing column. Cancel an endless query. | The whole trigger runs as L1–4. The error shows position 8. **Statement cancelled.** |
 
@@ -128,7 +129,7 @@ The tests create the database files with Node's own SQLite.
 | OBJ-03 | Generate UPDATE, DELETE, INSERT and DDL. | Each opens in a new tab without running. UPDATE and DELETE end in `WHERE 1 = 0`. |
 | OBJ-04 | **Copy schema**, then **Copy**. | Copies names and types without row values. |
 | OBJ-05 | Open **…** on each object, then on the table in read-only mode. | **Import CSV** is enabled only for the writable table. |
-| OBJ-06 | Create a table, then **Refresh objects**. Collapse the schema. | The table appears after refreshing and collapsing hides it. |
+| OBJ-06 | Create a table. Drop it in a transaction, then **Commit**. Create a table from another session, then **Refresh objects**. Collapse the schema. | The first table appears by itself and leaves only after the commit. The other one appears after refreshing. Collapsing hides it. |
 | OBJ-07 | Click **Activity** after a query. Click **Refresh** after another session opens, then after it closes. | Lists sessions named `Rilo` with the time connected and the time in their state. The other session appears, then disappears. |
 | OBJ-08 | Import 2 valid rows. Import a file whose second row repeats a key. | The question shows target and first row, then 2 rows are in the table with an empty string kept. The bad file names data row 2 and adds nothing. |
 
@@ -138,6 +139,7 @@ The tests create the database files with Node's own SQLite.
 | --- | --- | --- |
 | TAB-01 | Run `pg_backend_pid()` in two tabs and on a connection to `template1`. Switch back. | Three different PIDs. Each tab keeps its result, its session and its database. |
 | TAB-02 | Delete rows in a transaction and close the tab. Dismiss, then **Discard and close**. Close an empty tab. | Dismissing keeps the tab. Discarding rolls back, leaving 3 rows. The empty tab closes without a question. |
+| TAB-03 | Open 12 tabs. Click the arrow and choose `Query 2`. Open the list again, then narrow and widen the window. Close tabs until the arrow disappears. | Only whole tabs show and nothing scrolls. The arrow counts and lists the hidden tabs. The open tab is always visible. Resizing closes the list. |
 | DRF-01 | Write SQL, quit, restart, then discard the tab. | One `.sql` file holds the exact text. Restart restores it disconnected and without results. Discarding deletes the file. |
 | DRF-02 | Make the draft folder unusable and quit. | Rilo reports the failure. Closing the message keeps the SQL and shows **Autosave failed**. **Quit without saving** closes Rilo. |
 | DRF-03 | Edit SQL and let three minutes pass. The test moves the clock. | The `.sql` file is written and the **Unsaved** mark disappears. |
@@ -145,6 +147,7 @@ The tests create the database files with Node's own SQLite.
 | DRF-05 | Make one of two drafts unreadable and start Rilo. | Rilo names the file and restores the other tab. |
 | SET-01 | Turn on **Disconnect the previous database…**. Connect to two databases. Restart. | The first disconnects and keeps its tab. The setting is still on after the restart. |
 | SET-02 | Save a draft, then **Choose folder…**. Cancel, choose again and save settings. Edit, quit and restart. | Cancelling changes nothing. The draft is copied on save. Later edits go only to the new folder and are restored from it. The old file is unchanged. |
+| SET-03 | Switch the system between light and dark. Choose **Dark**, restart, then choose **Light** and **System**. | **System** follows the change at once. A chosen theme applies on save, ignores the system and is still used after the restart. |
 | LAY-01 | Move both dividers with arrow keys. Double-click the results divider. | The panes resize. Double-click restores 60%. |
 | LAY-02 | Click **Maximize**, then **Restore**. Repeat with **Settings** open. Click **Close window**. | The window and the button change, also over a dialog. Rilo closes. |
 
@@ -161,7 +164,7 @@ These need native windows. An agent needs desktop control, not a browser.
    If `127.0.0.1:55432` refuses connections on Podman for Windows, use the `inet` address from `wsl -d podman-machine-default ip -4 -o addr show eth0` as the host. For an existing server, ask its owner which database is safe to change.
 2. Run `make launch-clean`. If **Databases** lists any connection, stop: this is not a clean session.
 3. Add a connection as user `postgres` with **Use TLS** and **Read-only mode** off.
-4. Run this script with the arrow beside **Run**, then click **Refresh objects**:
+4. Run this script with the arrow beside **Run**:
 
    ```sql
    CREATE TABLE people (name text, note text);

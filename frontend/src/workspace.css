@@ -2,16 +2,24 @@
   box-sizing: border-box;
 }
 :root {
-  --accent: #293b68;
-  --focus: #506abc;
-  --keyword: #3e5198;
-  --literal: #914361;
-  --number: #985519;
-  --selected: #e2e9fa;
-  --ink: #202635;
-  --sub: #566176;
-  --line: #dce1ea;
-  --pale: #f5f6fa;
+  /* Follows the system unless Settings picks a theme. See setTheme in ui.ts. */
+  color-scheme: light dark;
+  /* The window shows --bg before the page does. Keep it equal to applyTheme in main.go. */
+  --bg: light-dark(#ffffff, #1b1f2a);
+  --pale: light-dark(#f5f6fa, #151922);
+  --raised: light-dark(#ffffff, #232836);
+  --hover: light-dark(#23335b0e, #c8d6ff17);
+  --selected: light-dark(#e2e9fa, #2c385a);
+  --ink: light-dark(#202635, #dde2ec);
+  --sub: light-dark(#566176, #9da8bd);
+  --line: light-dark(#dce1ea, #2e3545);
+  --edge: light-dark(#cfd5e0, #434d62);
+  --accent: light-dark(#293b68, #b3c4f8);
+  --focus: light-dark(#506abc, #7d97ea);
+  --keyword: light-dark(#3e5198, #9db2f5);
+  --literal: light-dark(#914361, #e8a0ba);
+  --number: light-dark(#985519, #e2ab70);
+  --danger: light-dark(#942c35, #f6a6ab);
   --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 body {
@@ -22,7 +30,7 @@ body {
     -apple-system,
     BlinkMacSystemFont,
     sans-serif;
-  background: white;
+  background: var(--bg);
   min-width: 780px;
 }
 button,
@@ -30,6 +38,10 @@ input,
 select {
   font: inherit;
   color: inherit;
+}
+input,
+select {
+  background: var(--bg);
 }
 button {
   display: inline-flex;
@@ -45,7 +57,7 @@ button {
   font-weight: 500;
 }
 button:hover {
-  background: #23335b0e;
+  background: var(--hover);
 }
 button:active {
   transform: translateY(1px);
@@ -159,11 +171,11 @@ header {
   letter-spacing: 0.55px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #fff2db;
-  color: #854e09;
+  background: light-dark(#fff2db, #43321c);
+  color: light-dark(#854e09, #f0c180);
 }
 .guard {
-  color: #414e66;
+  color: light-dark(#414e66, #b7c1d3);
   font-weight: 500;
   margin-left: 10px;
 }
@@ -183,17 +195,31 @@ header {
 #split:hover {
   background: #506eac45;
 }
-#actions {
+#actions,
+#tabList {
   position: fixed;
   inset: auto;
   margin: 0;
   padding: 4px;
-  border: 1px solid #cfd5e0;
-  box-shadow: 0 4px 14px #19213b22;
+  border: 1px solid var(--edge);
+  background: var(--raised);
+  box-shadow: 0 4px 14px light-dark(#19213b22, #00000080);
   border-radius: 5px;
   width: 210px;
   color: var(--ink);
   overflow-wrap: anywhere;
+}
+#tabList {
+  width: 280px;
+  max-height: 60vh;
+  overflow: auto;
+}
+#tabList button {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
 }
 #actions button {
   display: flex;
@@ -207,12 +233,11 @@ header {
   border-bottom: 1px solid var(--line);
   font-weight: 500;
 }
-#actions button:hover,
-#actions button:focus-visible {
+:is(#actions, #tabList) button:is(:hover, :focus-visible) {
   background: var(--selected);
 }
 #actions button:disabled {
-  color: #7d8799;
+  color: light-dark(#7d8799, #8b96ab);
   cursor: default;
 }
 .more {
@@ -234,7 +259,7 @@ header {
   min-width: 0;
 }
 #tree .item .object:hover {
-  background: #2539690a;
+  background: var(--hover);
 }
 #tree .item .more {
   height: 26px;
@@ -284,9 +309,9 @@ aside {
   flex: none;
   width: 23px;
   height: 17px;
-  border: 1px solid #8195ac;
+  border: 1px solid light-dark(#8195ac, #647b9b);
   border-radius: 4px;
-  color: #42617f;
+  color: light-dark(#42617f, #a5bfdb);
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
@@ -314,8 +339,8 @@ aside {
   padding: 4px 6px;
 }
 .search {
-  border: 1px solid #d5dae5;
-  background: white;
+  border: 1px solid var(--edge);
+  background: var(--bg);
   border-radius: 4px;
   padding: 0 9px;
   margin: 0 10px 6px;
@@ -368,7 +393,7 @@ kbd {
   width: 15px;
 }
 #tree .object svg {
-  color: #67748e;
+  color: light-dark(#67748e, #8d99ae);
   width: 16px;
 }
 #tree .item[aria-current='true'] .object {
@@ -380,11 +405,11 @@ kbd {
 }
 #tree .V svg,
 .V small {
-  color: #3e60a4;
+  color: light-dark(#3e60a4, #94b3f1);
 }
 #tree .MV svg,
 .MV small {
-  color: #805298;
+  color: light-dark(#805298, #cda5e3);
 }
 #tree small {
   margin-left: auto;
@@ -393,16 +418,16 @@ kbd {
   letter-spacing: 0.5px;
 }
 #tree .schema small {
-  color: #626e84;
+  color: light-dark(#626e84, #939eb4);
   font-size: 11px;
   font-weight: 400;
 }
 .outline {
-  border: 1px solid #ced5e1;
-  background: white;
+  border: 1px solid var(--edge);
+  background: var(--raised);
 }
 .outline:hover {
-  background: #f0f3f9;
+  background: light-dark(#f0f3f9, #2d3446);
 }
 article {
   min-width: 0;
@@ -413,15 +438,27 @@ article {
       var(--results-height, 60fr)
     );
 }
-#tabs {
+#tabBar {
   display: flex;
   align-items: center;
+  min-width: 0;
   background: var(--pale);
   border-bottom: 1px solid var(--line);
-  overflow: auto;
-  scrollbar-width: thin;
+}
+#tabBar > button {
+  flex: none;
+}
+#moreTabs {
+  width: 52px;
+}
+#tabs {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  overflow: clip;
 }
 #tabs .tab {
+  flex: none;
   height: 100%;
   border-right: 1px solid var(--line);
   padding: 0 5px;
@@ -437,7 +474,7 @@ article {
 }
 #tabs .tab.active {
   box-shadow: inset 0 2px var(--focus);
-  background: white;
+  background: var(--bg);
   color: var(--ink);
   font-weight: 600;
 }
@@ -452,7 +489,7 @@ article {
   display: flex;
 }
 .close:hover {
-  background: #e6ebf4;
+  background: light-dark(#e6ebf4, #343c50);
 }
 .close svg {
   width: 14px;
@@ -467,12 +504,12 @@ article {
   font-size: 13px;
 }
 .primary {
-  background: var(--accent);
+  background: light-dark(#293b68, #425aa3);
   color: white;
   font-weight: 600;
 }
 .primary:hover {
-  background: #1e2c51;
+  background: light-dark(#1e2c51, #5670be);
 }
 .primary kbd {
   color: #d3ddf8;
@@ -514,9 +551,9 @@ article {
   outline: none;
 }
 .cm-editor .cm-gutters {
-  background: white;
+  background: var(--bg);
   border: 0;
-  color: #76829a;
+  color: light-dark(#76829a, #8b95ab);
   padding: 0 6px;
 }
 .cm-editor .cm-lineNumbers .cm-gutterElement {
@@ -529,16 +566,16 @@ article {
 /* CodeMirror draws selections behind the active line. */
 .cm-editor .cm-activeLine,
 .cm-editor .cm-activeLineGutter {
-  background: #365ab00d;
+  background: light-dark(#365ab00d, #9db4ff0f);
 }
 .cm-editor .cm-range {
   box-shadow: inset 2px 0 var(--focus);
 }
 .cm-editor .cm-selectionBackground {
-  background: #d5e0f7 !important;
+  background: light-dark(#d5e0f7, #2c3a5e) !important;
 }
 .cm-editor.cm-focused .cm-selectionBackground {
-  background: #abcaff !important;
+  background: light-dark(#abcaff, #3b5493) !important;
 }
 #resultSplit {
   display: grid;
@@ -552,7 +589,7 @@ article {
   width: 32px;
   height: 2px;
   border-radius: 1px;
-  background: #98a6bf;
+  background: light-dark(#98a6bf, #56617a);
 }
 #resultSplit:is(:hover, :focus-visible, :active) {
   background: var(--selected);
@@ -561,7 +598,7 @@ article {
   background: var(--focus);
 }
 .resultbar {
-  border-top: 1px solid #cdd5e3;
+  border-top: 1px solid var(--edge);
   border-bottom: 1px solid var(--line);
   gap: 8px;
 }
@@ -602,16 +639,16 @@ table {
 }
 td,
 th {
-  border-bottom: 1px solid #e8ebf2;
-  border-right: 1px solid #e8ebf2;
+  border-bottom: 1px solid light-dark(#e8ebf2, #2a3040);
+  border-right: 1px solid light-dark(#e8ebf2, #2a3040);
   padding: 4px 12px;
 }
 td:first-child,
 th:first-child {
   width: 46px;
-  color: #6c778d;
+  color: light-dark(#6c778d, #8d98ad);
   text-align: right;
-  background: #fafbfe;
+  background: light-dark(#fafbfe, #181c26);
   font-size: 12px;
 }
 td:last-child,
@@ -619,20 +656,20 @@ th:last-child {
   border-right: none;
 }
 th {
-  background: #f4f6fa;
+  background: light-dark(#f4f6fa, #222736);
   font-weight: 600;
   position: sticky;
   top: 0;
   z-index: 1;
 }
 th span {
-  color: #69758c;
+  color: light-dark(#69758c, #96a1b6);
   font-weight: 400;
   font-size: 11px;
   margin-left: 9px;
 }
 tbody tr:hover {
-  background: #f6f8ff;
+  background: light-dark(#f6f8ff, #232a3b);
 }
 .numeric {
   text-align: right;
@@ -655,16 +692,17 @@ footer .sep {
   height: 12px;
 }
 dialog {
-  border: 1px solid #dce1eb;
+  border: 1px solid var(--edge);
   border-radius: 8px;
-  box-shadow: 0 25px 100px #1a233e29;
+  background: var(--raised);
+  box-shadow: 0 25px 100px light-dark(#1a233e29, #00000099);
   padding: 0;
   width: min(560px, 92vw);
   color: var(--ink);
   max-height: 90vh;
 }
 dialog::backdrop {
-  background: #15214238;
+  background: light-dark(#15214238, #00000080);
 }
 .dialoghead {
   padding: 19px 23px 15px;
@@ -694,7 +732,7 @@ dialog::backdrop {
 #body table th {
   text-align: left;
   padding: 6px 12px;
-  background: white;
+  background: var(--raised);
   color: inherit;
 }
 #body label {
@@ -711,11 +749,10 @@ dialog::backdrop {
 #body select {
   width: 100%;
   min-width: 0;
-  border: 1px solid #cbd2e0;
+  border: 1px solid var(--edge);
   border-radius: 4px;
   padding: 8px;
   font-size: 14px;
-  background: white;
 }
 #body input:disabled {
   background: var(--pale);
@@ -741,8 +778,8 @@ dialog::backdrop {
   margin-left: auto;
 }
 #body .notice {
-  background: #eff3fc;
-  color: #304c88;
+  background: light-dark(#eff3fc, #26314e);
+  color: light-dark(#304c88, #bccbf7);
   border-radius: 4px;
   padding: 11px 13px;
   overflow-wrap: anywhere;
@@ -790,8 +827,8 @@ dialog::backdrop {
 .tag.prod,
 .error,
 #cancel {
-  color: #942c35;
-  background: #fff0f0;
+  color: var(--danger);
+  background: light-dark(#fff0f0, #46242b);
 }
 .tag.local {
   color: var(--keyword);
@@ -828,10 +865,10 @@ dialog::backdrop {
   white-space: nowrap;
 }
 #dot.off {
-  background: #939aac;
+  background: light-dark(#939aac, #6b758b);
 }
 .primary:disabled {
-  background: #8490aa;
+  background: light-dark(#8490aa, #3b4560);
 }
 button:disabled {
   opacity: 0.6;
@@ -857,7 +894,7 @@ button svg {
   overflow-wrap: anywhere;
 }
 #body .error {
-  color: #942c35;
+  color: var(--danger);
   padding: 10px;
   overflow-wrap: anywhere;
 }
@@ -911,10 +948,10 @@ dialog:has(.wideTable) {
   width: auto;
 }
 #body .danger {
-  color: #a5313e;
+  color: var(--danger);
 }
 .cm-editor .cm-placeholder {
-  color: #69768f;
+  color: light-dark(#69768f, #8a95ab);
 }
 #grid .empty {
   padding: 24px;
@@ -927,8 +964,34 @@ dialog:has(.wideTable) {
 #tabs .tab:not(.active) svg {
   color: var(--sub);
 }
-.cm-editor .cm-cursor {
+.cm-editor :is(.cm-cursor, .cm-dropCursor) {
   border-left-color: var(--accent);
+}
+/* CodeMirror has its own dark theme, but every open tab would need a new state to switch to it. */
+.cm-editor :is(.cm-tooltip, .cm-panels) {
+  background: var(--raised);
+  border-color: var(--edge);
+  color: var(--ink);
+}
+.cm-editor .cm-button {
+  background: var(--raised);
+}
+.cm-editor .cm-textfield {
+  background: var(--bg);
+}
+.cm-editor :is(.cm-button, .cm-textfield) {
+  border-color: var(--edge);
+}
+.cm-editor .cm-foldPlaceholder {
+  background: var(--selected);
+  border-color: var(--edge);
+  color: var(--sub);
+}
+.cm-editor .cm-selectionMatch {
+  background: light-dark(#99ff7780, #99ff7730);
+}
+.cm-editor .cm-searchMatch:not(.cm-searchMatch-selected) {
+  background: light-dark(#ffff0054, #ffd54a2b);
 }
 ::selection {
   background: var(--selected);

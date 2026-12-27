@@ -50,6 +50,7 @@ type workspace struct {
 	target   profiles.Target
 	sessions map[string]*session
 	lastUsed time.Time
+	metadata sync.Mutex
 }
 
 // New creates a disconnected workspace backed by store.
@@ -245,6 +246,26 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 	return ctx, s, release, nil
 }
 
+// leaseMetadata leases the catalog session. Unlike runs in a tab, its calls wait for each other.
+func (a *App) leaseMetadata(token string, perStatement bool) (context.Context, *session, func(), error) {
+	a.mu.Lock()
+	w := a.workspaces[token]
+	a.mu.Unlock()
+	if w == nil {
+		return nil, nil, nil, errStaleConnection
+	}
+	w.metadata.Lock()
+	ctx, s, release, err := a.lease(token, "", "", perStatement)
+	if err != nil {
+		w.metadata.Unlock()
+		return nil, nil, nil, err
+	}
+	return ctx, s, func() {
+		release()
+		w.metadata.Unlock()
+	}, nil
+}
+
 // The grid renders every row it gets.
 // ponytail: more rows need a virtualized grid.
 const maxRows = 10_000
@@ -348,7 +369,7 @@ func (a *App) Disconnect(token string) error {
 
 // Catalog lists visible schemas and relations in the active database.
 func (a *App) Catalog(token string) ([]engine.Relation, error) {
-	ctx, s, done, err := a.lease(token, "", "", false)
+	ctx, s, done, err := a.leaseMetadata(token, false)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +382,7 @@ func (a *App) Details(token string, obj engine.Relation) (engine.Details, error)
 	if obj.Name == "" || strings.ContainsRune(obj.Name+obj.Schema, 0) {
 		return engine.Details{}, errInvalidObject
 	}
-	ctx, s, done, err := a.lease(token, "", "", false)
+	ctx, s, done, err := a.leaseMetadata(token, false)
 	if err != nil {
 		return engine.Details{}, err
 	}
@@ -371,7 +392,7 @@ func (a *App) Details(token string, obj engine.Relation) (engine.Details, error)
 
 // Activity lists client sessions visible to the connected role.
 func (a *App) Activity(token string) (engine.Outcome, error) {
-	ctx, s, done, err := a.lease(token, "", "", false)
+	ctx, s, done, err := a.leaseMetadata(token, false)
 	if err != nil {
 		return engine.Outcome{}, err
 	}

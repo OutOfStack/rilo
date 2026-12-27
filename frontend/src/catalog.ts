@@ -1,15 +1,34 @@
 import * as api from './api'
 import type { app, engine } from './api'
+import type { SQLDialect } from '@codemirror/lang-sql'
+import { kindOf, quote, relations } from './complete'
+import type { Source } from './complete'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 
 const filter = input('filter'),
   tree = $('tree'),
   actions = $('actions'),
   split = $('split')
-const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
 const qualified = (o: engine.Relation) => quote(o.Schema) + '.' + quote(o.Name)
 
 const catalogs = new WeakMap<app.Connection, Promise<engine.Relation[] | null>>()
+let shown: { connection?: app.Connection; refresh: (again?: unknown) => Promise<void> }
+
+/** Reloads the object list after a schema change. A list that is not shown loads when it is. */
+export function reload(connection: app.Connection) {
+  // The query itself succeeded, so a failure here only leaves the previous list.
+  if (shown.connection === connection) void shown.refresh(true).catch(() => {})
+  else catalogs.delete(connection)
+}
+
+/** Suggests the live connection's tables at the cursor, once its object list has loaded. */
+export const suggest =
+  (live: () => app.Connection | undefined, dialect: SQLDialect): Source =>
+  async (context) => {
+    const connection = live()
+    const items = connection && (await catalogs.get(connection)?.catch(() => null))
+    return items ? relations(items, connection.Info.Schema, dialect)(context) : null
+  }
 
 export function catalog(
   connection: app.Connection | undefined,
@@ -59,10 +78,7 @@ export function catalog(
         row.innerHTML = `<button class="object ${type}">${icon(type || 'table')}<span>${h(o.Name)}</span><small>${type}</small></button><button class="more" aria-label="Actions for ${h(o.Name)}">•••</button>`
         const [el, more] = row.querySelectorAll('button')
         el.title = qualified(o)
-        el.setAttribute(
-          'aria-label',
-          o.Name + ', ' + (type === 'V' ? 'view' : type === 'MV' ? 'materialized view' : 'table'),
-        )
+        el.setAttribute('aria-label', o.Name + ', ' + kindOf(o))
         row.setAttribute('aria-current', String(selected === o))
         function select() {
           tree.querySelector('[aria-current=true]')?.removeAttribute('aria-current')
@@ -116,22 +132,32 @@ export function catalog(
     filter.value = ''
     draw()
   }
-  async function refresh(event?: MouseEvent) {
+  async function refresh(again?: unknown) {
     if (!connection) return
     btn('refresh').disabled = true
-    const request = (!event && catalogs.get(connection)) || api.Catalog(token)
+    const last = catalogs.get(connection)
+    const request = last && !again ? last : api.Catalog(token)
     catalogs.set(connection, request)
+    // A newer request can start while this one waits.
+    const latest = () => catalogs.get(connection) === request
     try {
-      items = (await request) ?? []
+      const list = await request
+      if (!latest()) return
+      items = list ?? []
       if ($('refresh').onclick === refresh) draw()
     } catch (error) {
-      catalogs.delete(connection)
+      if (latest()) {
+        // Keep suggesting from the list on screen.
+        if (items.length) catalogs.set(connection, Promise.resolve(items))
+        else catalogs.delete(connection)
+      }
       if ($('refresh').onclick === refresh) throw error
     } finally {
       if ($('refresh').onclick === refresh) btn('refresh').disabled = false
     }
   }
   $('refresh').onclick = refresh
+  shown = { connection, refresh }
   $('preview').onclick = () => preview(selected!)
   $('importData').onclick = async () => {
     actions.hidePopover()

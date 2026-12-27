@@ -290,7 +290,7 @@ export const test = base.extend<
 })
 
 // Recreates the rilo_ui schema through Rilo's own backend, so no psql is needed.
-export async function seed(page: Page, { server: { port, password } }: Rilo) {
+export async function seed(page: Page, { server: { port, password } }: Rilo, extra = '') {
   const p = await call(page, 'NewProfile')
   Object.assign(p, {
     Host: '127.0.0.1',
@@ -313,7 +313,8 @@ CREATE TABLE rilo_ui.items (id int PRIMARY KEY, name text NOT NULL, note text);
 CREATE INDEX items_name ON rilo_ui.items (name);
 INSERT INTO rilo_ui.items VALUES (1, 'bolt', NULL), (2, 'nut', ''), (3, 'gear', '=1+1');
 CREATE VIEW rilo_ui.items_view AS SELECT id, name FROM rilo_ui.items;
-CREATE MATERIALIZED VIEW rilo_ui.items_mv AS SELECT count(*) AS total FROM rilo_ui.items;`,
+CREATE MATERIALIZED VIEW rilo_ui.items_mv AS SELECT count(*) AS total FROM rilo_ui.items;
+${extra}`,
     ],
     500,
   )

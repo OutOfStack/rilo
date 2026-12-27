@@ -14,6 +14,8 @@ import (
 type Settings struct {
 	DraftFolder        string
 	DisconnectPrevious bool
+	// Theme is light, dark or empty to follow the system.
+	Theme string
 }
 
 var errDraftFolder = errors.New("choose a SQL folder with the folder picker")
