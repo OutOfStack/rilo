@@ -34,7 +34,11 @@ type Info struct {
 
 // Relation identifies a catalog object. Kind is r (table), p (partitioned table), v (view),
 // m (materialized view) or f (foreign table). It is empty for a schema without objects.
-type Relation struct{ Schema, Name, Kind string }
+type Relation struct {
+	Schema, Name, Kind string
+	// Columns holds plain names for suggestions in the editor.
+	Columns []string
+}
 
 // Details separates shareable field types from defaults, constraints and index definitions.
 type Details struct {

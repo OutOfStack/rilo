@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,9 +67,29 @@ SELECT id, name, price, data, 9007199254740993 AS big FROM items ORDER BY id; --
 	require.Empty(t, *rows.Rows[1][1])
 	require.Nil(t, rows.Rows[1][3])
 
+	require.Empty(t, run("a", "CREATE VIEW broken AS SELECT id FROM gone", 500).Error)
 	catalog, err := a.Catalog(w.Token)
 	require.NoError(t, err)
-	require.Equal(t, []engine.Relation{{Schema: "main"}, {Schema: "main", Name: "items", Kind: "r"}, {Schema: "main", Name: "names", Kind: "v"}, {Schema: "main", Name: "sales", Kind: "r"}}, catalog)
+	require.Equal(t, []engine.Relation{
+		{Schema: "main"},
+		{Schema: "main", Name: "broken", Kind: "v"},
+		{Schema: "main", Name: "items", Kind: "r", Columns: []string{"id", "name", "price", "data"}},
+		{Schema: "main", Name: "names", Kind: "v", Columns: []string{"name"}},
+		{Schema: "main", Name: "sales", Kind: "r", Columns: []string{"item", "n"}},
+	}, catalog)
+	catalog = catalog[1:]
+	// The object list can reload while a dialog reads from the same session.
+	var calls sync.WaitGroup
+	failed := make(chan error, 40)
+	for range 20 {
+		calls.Go(func() { _, e := a.Catalog(w.Token); failed <- e })
+		calls.Go(func() { _, e := a.Details(w.Token, catalog[1]); failed <- e })
+	}
+	calls.Wait()
+	close(failed)
+	for e := range failed {
+		require.NoError(t, e)
+	}
 	d, err := a.Details(w.Token, catalog[1])
 	require.NoError(t, err)
 	require.Equal(t, []string{`"id"`, `"name"`, `"price"`, `"data"`}, d.Names)

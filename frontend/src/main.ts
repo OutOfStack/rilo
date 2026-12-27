@@ -10,7 +10,7 @@ import { $, btn, input, icon, escape as h, modal, show } from './ui'
 import { scope, split } from './scope'
 import { changed, discard, settings } from './drafts'
 import { connections, databaseOf, engineOf, isSQLite, shortName, targetOf } from './connections'
-import { catalog } from './catalog'
+import { catalog, reload, suggest } from './catalog'
 import { table } from './results'
 
 interface Tab {
@@ -22,6 +22,7 @@ interface Tab {
   out?: engine.Outcome
   source?: { doc: EditorState['doc']; sql: string; from?: number; label: string }
   index: number
+  altered?: boolean
 }
 let token = '',
   target = '',
@@ -53,7 +54,7 @@ const extensions = [
       { tag: tags.string, color: 'var(--literal)' },
       { tag: tags.number, color: 'var(--number)' },
       { tag: tags.comment, color: 'var(--sub)', fontStyle: 'italic' },
-      { tag: tags.invalid, textDecoration: 'underline wavy #a5313e' },
+      { tag: tags.invalid, textDecoration: 'underline wavy var(--danger)' },
     ]),
   ),
   EditorView.contentAttributes.of({ 'aria-label': 'SQL editor' }),
@@ -91,11 +92,13 @@ function createTab(
   title = '',
   id = Date.now() + '-' + crypto.getRandomValues(new Uint32Array(1))[0],
 ): Tab {
+  const dialect = isSQLite(db.profile(profileID)) ? SQLite : PostgreSQL
   const state = EditorState.create({
     doc,
     extensions: [
       extensions,
-      sql({ dialect: isSQLite(db.profile(profileID)) ? SQLite : PostgreSQL }),
+      sql({ dialect }),
+      dialect.language.data.of({ autocomplete: suggest(() => db.live.get(profileID), dialect) }),
       profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
     ],
   })
@@ -146,7 +149,7 @@ async function closeTab(t: Tab, confirmed = false) {
 }
 function renderTabs() {
   $('tabs').replaceChildren()
-  if (!tabs.length) return
+  $('newTab').hidden = !tabs.length
   for (const t of tabs) {
     const tab = document.createElement('div')
     tab.className = 'row tab' + (current === t ? ' active' : '')
@@ -171,12 +174,60 @@ function renderTabs() {
     close.onclick = () => closeTab(t)
     $('tabs').append(tab)
   }
-  const add = document.createElement('button')
-  add.setAttribute('aria-label', 'New query')
-  add.innerHTML = icon('plus')
-  add.onclick = () => newTab()
-  $('tabs').append(add)
-  document.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  fitTabs()
+}
+$('newTab').onclick = () => newTab()
+const tabElements = () => [...$('tabs').children] as HTMLElement[]
+let firstTab = 0
+// Shows the whole tabs that fit, always with the open one. The rest go to the list behind the arrow.
+function fitTabs() {
+  const list = tabElements(),
+    more = $('moreTabs'),
+    active = tabs.indexOf(current)
+  for (const el of list) el.hidden = false
+  more.hidden = true
+  const widths = list.map((el) => el.getBoundingClientRect().width)
+  const fits = (from: number, to: number) =>
+    widths.slice(from, to).reduce((sum, width) => sum + width, 0) <=
+    $('tabs').getBoundingClientRect().width + 0.5
+  more.hidden = fits(0, list.length)
+  firstTab = Math.max(0, Math.min(firstTab, active))
+  while (firstTab < active && !fits(firstTab, active + 1)) firstTab++
+  while (firstTab > 0 && fits(firstTab - 1, list.length)) firstTab--
+  let end = active + 1
+  while (end < list.length && fits(firstTab, end + 1)) end++
+  list.forEach((el, i) => (el.hidden = i < firstTab || i >= end))
+  const count = list.length - (end - firstTab)
+  more.querySelector('span')!.textContent = String(count)
+  more.title = more.ariaLabel = count + (count === 1 ? ' more tab' : ' more tabs')
+}
+new ResizeObserver(() => {
+  $('tabList').hidePopover()
+  fitTabs()
+}).observe($('tabBar'))
+// The buttons would keep closed tabs in memory.
+$('tabList').ontoggle = (e) => {
+  if (e.newState === 'closed') $('tabList').replaceChildren()
+}
+$('tabList').onbeforetoggle = (e) => {
+  if (e.newState !== 'open') return
+  const menu = $('tabList'),
+    r = $('moreTabs').getBoundingClientRect()
+  menu.style.top = r.bottom + 'px'
+  menu.style.right = innerWidth - r.right + 'px'
+  menu.replaceChildren()
+  tabElements().forEach((el, i) => {
+    if (!el.hidden) return
+    const t = tabs[i],
+      item = document.createElement('button')
+    item.textContent = el.textContent
+    item.title = el.title
+    item.onclick = () => {
+      menu.hidePopover()
+      activate(t)
+    }
+    menu.append(item)
+  })
 }
 function lineLabel(s: EditorState, from: number, to: number) {
   const a = s.doc.lineAt(from).number,
@@ -281,12 +332,19 @@ async function execute(text: string, label: string, from?: number) {
   renderTabs()
   renderResults()
   const p = db.profile(tab.profileID)
+  const connection = db.live.get(tab.profileID)!
   // PostgreSQL guards one statement at a time. SQLite separates statements itself.
   const statements = p?.Guard && !isSQLite(p) ? split(text) : [text]
   try {
     tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
     tab.index = 0
     tab.source = { doc, sql: text, from, label }
+    tab.altered ||= /\b(create|alter|drop)\b/i.test(text)
+    // The object list has its own session, which sees a change only once it is committed.
+    if (tab.altered && tab.out.Tx === 'I') {
+      tab.altered = false
+      reload(connection)
+    }
   } finally {
     tab.running = undefined
     renderTabs()

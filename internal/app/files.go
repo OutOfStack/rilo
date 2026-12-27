@@ -269,7 +269,7 @@ func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, appro
 		return "", nil
 	}
 	// Lease only after the dialogs. Engines bound their own work, because an import can take long.
-	ctx, s, done, err := a.lease(token, "", "", true)
+	ctx, s, done, err := a.leaseMetadata(token, true)
 	if err != nil {
 		return "", err
 	}

@@ -65,6 +65,7 @@ func TestDraftFolder(t *testing.T) {
 		t.Fatal(settings, err)
 	}
 	settings.DisconnectPrevious = true
+	settings.Theme = "dark"
 	settings.DraftFolder = t.TempDir()
 	if a.SaveSettings(settings) == nil {
 		t.Fatal("unapproved directory")

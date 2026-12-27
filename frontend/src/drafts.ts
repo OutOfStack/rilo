@@ -1,7 +1,7 @@
 import type { EditorState } from '@codemirror/state'
 import * as api from './api'
 import { Application, Events } from '@wailsio/runtime'
-import { $, btn, escape as h, input, modal, reason, show } from './ui'
+import { $, btn, escape as h, input, modal, reason, setTheme, show } from './ui'
 
 interface DraftTab {
   id: string
@@ -107,6 +107,7 @@ export async function settings(tabs: DraftTab[], manage: () => void) {
   show(
     'Settings',
     `<form>
+ <label>Theme<select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <div class="row"><strong>SQL autosave folder</strong><button class="outline push" id="folder" type="button">Choose folder…</button></div>
  <p class="target" id="folderPath"></p>
  <p class="note">Rilo saves editor text as plain .sql files every three minutes and before quitting. Changing folders copies open tabs and leaves previous files in place.</p>
@@ -114,6 +115,7 @@ export async function settings(tabs: DraftTab[], manage: () => void) {
  <p class="note">Open tabs stay available. Running queries and transactions prevent automatic disconnect. Set idle_timeout_minutes in each connection’s advanced file (30 by default, 0 to disable).</p>
  <div class="row"><button id="manage" type="button" class="outline">Manage connections</button><button type="submit" class="primary push" id="applySettings">Save settings</button></div></form>`,
   )
+  input('theme').value = prefs.Theme
   $('folderPath').textContent = old
   input('disconnectPrevious').checked = prefs.DisconnectPrevious
   $('manage').onclick = manage
@@ -130,7 +132,9 @@ export async function settings(tabs: DraftTab[], manage: () => void) {
     apply.disabled = true
     try {
       prefs.DisconnectPrevious = input('disconnectPrevious').checked
+      prefs.Theme = input('theme').value
       await api.SaveSettings(prefs)
+      setTheme(prefs.Theme)
       if (old !== prefs.DraftFolder) {
         await saving?.catch(() => {})
         tabs.forEach(changed)

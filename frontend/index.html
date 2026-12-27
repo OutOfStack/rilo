@@ -8,6 +8,7 @@
   />
   <link rel="icon" href="data:," />
   <title>Rilo</title>
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/src/workspace.css" />
   <main>
     <header>
@@ -65,7 +66,13 @@
       ></div>
     </aside>
     <article>
-      <div id="tabs"></div>
+      <div id="tabBar">
+        <div id="tabs"></div>
+        <button id="newTab" aria-label="New query"><i data-i="plus"></i></button>
+        <button id="moreTabs" class="push" popovertarget="tabList" hidden>
+          <i data-i="down"></i><span></span>
+        </button>
+      </div>
       <div class="toolbar">
         <button class="primary" id="run">
           <i data-i="play"></i><span id="scope">Run selection</span><kbd id="runkey"></kbd>
@@ -119,6 +126,7 @@
     <button id="maximize" aria-label="Maximize"><i data-i="maximize"></i></button>
     <button id="closeWindow" aria-label="Close window"><i data-i="x"></i></button>
   </div>
+  <div id="tabList" popover></div>
   <div id="actions" popover>
     <h3 id="objectName"></h3>
     <button id="preview">Preview rows<small class="push">Enter</small></button>

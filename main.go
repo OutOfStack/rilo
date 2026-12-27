@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,10 @@ var testOptions = func(*application.Options, *application.WebviewWindowOptions) 
 
 // windowProc sees window messages before Wails. It is set only on Windows.
 var windowProc func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool)
+
+// systemDark reports the system theme before the app runs, when Wails cannot tell yet.
+// ponytail: only Windows sets it. On a dark Mac the window is white until the page loads.
+var systemDark = func() bool { return false }
 
 func main() {
 	// A desktop profile is self-contained. Do not inherit libpq defaults or service files.
@@ -75,6 +80,10 @@ func main() {
 		Frameless: runtime.GOOS == "windows",
 		Windows:   application.WindowsWindow{NonClientRegionSupport: true},
 	}
+	// The window itself reports settings that cannot be read.
+	if settings, e := desktop.Settings(); e == nil {
+		applyTheme(&windowOptions, settings.Theme)
+	}
 	testOptions(&options, &windowOptions)
 	wails := application.New(options)
 	window = wails.Window.NewWithOptions(windowOptions)
@@ -87,6 +96,27 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+// applyTheme sets the theme of the parts that the page does not draw, and tells the page which one to use.
+func applyTheme(o *application.WebviewWindowOptions, theme string) {
+	o.URL = "/?theme=" + url.QueryEscape(theme)
+	dark := systemDark()
+	switch theme {
+	case "light":
+		dark = false
+		o.Windows.Theme = application.Light
+		o.Mac.Appearance = application.NSAppearanceNameAqua
+	case "dark":
+		dark = true
+		o.Windows.Theme = application.Dark
+		o.Mac.Appearance = application.NSAppearanceNameDarkAqua
+	}
+	// Equal to --bg in workspace.css.
+	o.BackgroundColour = application.NewRGB(0xff, 0xff, 0xff)
+	if dark {
+		o.BackgroundColour = application.NewRGB(0x1b, 0x1f, 0x2a)
 	}
 }
 

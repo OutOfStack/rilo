@@ -10,7 +10,7 @@ import (
 
 var errObjectMissing = errors.New("object no longer exists. Refresh the list")
 
-// Catalog lists the tables and views of the file.
+// Catalog lists the tables and views of the file with their columns.
 func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
 	rows, err := c.query(`SELECT name, iif(type='view','v','r') FROM pragma_table_list
@@ -21,9 +21,15 @@ func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 	// An entry without a name keeps the schema visible in an empty file.
 	list := []engine.Relation{{Schema: mainSchema}}
 	for _, r := range rows {
-		list = append(list, engine.Relation{Schema: mainSchema, Name: r[0], Kind: r[1]})
+		o := engine.Relation{Schema: mainSchema, Name: r[0], Kind: r[1]}
+		// A view of a dropped table has no readable columns. Keep listing the rest.
+		columns, _ := c.query("SELECT name FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid", o.Name)
+		for _, column := range columns {
+			o.Columns = append(o.Columns, column[0])
+		}
+		list = append(list, o)
 	}
-	return list, nil
+	return list, ctx.Err()
 }
 
 // Details reads columns, keys and indexes, and the SQL that created the object.

@@ -22,7 +22,7 @@ import type { ConnectionOptions, Rilo } from './app.ts'
 const dialog = (page: Page) => page.locator('#modal')
 const feedback = (page: Page) => page.locator('#feedback')
 const alert = (page: Page) => page.locator('#grid [role=alert]')
-const button = (scope: Page | Locator, name: string) =>
+const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole('button', { name, exact: true })
 
 /** Runs the text and returns the single value it selects. */
@@ -453,6 +453,40 @@ test.describe('Queries', () => {
       await expect.poll(() => existsSync(file) && readFileSync(file, 'utf8')).toBe(content)
     }
   })
+
+  test('SQL-14 suggests tables while typing', async ({ page, rilo }) => {
+    await seed(page, rilo)
+    await connect(page, rilo)
+    const editor = page.locator('.cm-content')
+    const options = page.locator('.cm-tooltip-autocomplete li')
+    await expect(page.locator('#tree .schema', { hasText: 'rilo_ui' })).toBeVisible()
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM ite')
+    await expect(options.first()).toHaveText('itemsrilo_ui · table')
+    // CodeMirror ignores Enter for a moment after the list opens.
+    await page.waitForTimeout(100)
+    await page.keyboard.press('Enter')
+    await expect(editor).toHaveText('SELECT * FROM rilo_ui.items')
+    await run(page)
+    await expect(page.locator('#grid tbody tr')).toHaveCount(3)
+    await write(page, '')
+    // The editor closes the quote by itself.
+    await page.keyboard.type('SELECT * FROM "ite')
+    await expect(options.first()).toHaveText('itemsrilo_ui · table')
+    await page.waitForTimeout(100)
+    await page.keyboard.press('Enter')
+    await expect(editor).toHaveText('SELECT * FROM rilo_ui."items"')
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM rilo_ui.')
+    await expect(options).toHaveText(['itemstable', 'items_mvmaterialized view', 'items_viewview'])
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM rilo_ui.items x WHERE x.')
+    await expect(options).toHaveText(['iditems', 'nameitems', 'noteitems'])
+    await run(page, 'ALTER TABLE rilo_ui.items ADD weight int;')
+    await write(page, 'UPDATE rilo_ui.items SET ')
+    await page.keyboard.type('wei')
+    await expect(options.first()).toHaveText('weightitems')
+  })
 })
 
 test.describe('SQLite', () => {
@@ -540,6 +574,13 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     for (const text of ['"name" TEXT NOT NULL', 'PRIMARY KEY ("id")', 'CREATE INDEX items_photo'])
       await expect(dialog(page)).toContainText(text)
     await button(dialog(page), 'Close').click()
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM items x WHERE x.')
+    await expect(page.locator('.cm-tooltip-autocomplete li')).toHaveText([
+      'iditems',
+      'nameitems',
+      'photoitems',
+    ])
 
     await run(page, 'BEGIN;')
     await run(page, 'DELETE FROM items;')
@@ -685,17 +726,26 @@ test.describe('Objects', () => {
     await expect(page.locator('#importData')).toBeDisabled()
   })
 
-  test('OBJ-06 Refresh shows new objects and schemas collapse', async ({ page, rilo }) => {
+  test('OBJ-06 the list follows schema changes and schemas collapse', async ({ page, rilo }) => {
     await connect(page, rilo)
-    await run(page, 'CREATE TABLE rilo_ui.fresh (id int);')
-    await expect(page.locator('#grid')).toHaveText('CREATE TABLE')
-    await page.locator('#tree .schema', { hasText: 'rilo_ui' }).click()
+    const schema = page.locator('#tree .schema', { hasText: 'rilo_ui' })
+    await schema.click()
     await expect(object(page, 'items')).toHaveCount(3)
-    await expect(object(page, 'fresh')).toHaveCount(0)
-    await button(page, 'Refresh objects').click()
+    await run(page, 'CREATE TABLE rilo_ui.fresh (id int);')
     await expect(object(page, 'fresh')).toBeVisible()
-    await page.locator('#tree .schema', { hasText: 'rilo_ui' }).click()
+    await run(page, 'BEGIN;')
+    await run(page, 'DROP TABLE rilo_ui.fresh;')
+    await expect(page.locator('#grid')).toHaveText('DROP TABLE')
+    await expect(object(page, 'fresh')).toBeVisible()
+    await button(page, 'Commit').click()
     await expect(object(page, 'fresh')).toHaveCount(0)
+    // Another program changes the schema.
+    await seed(page, rilo, 'CREATE TABLE rilo_ui.other (id int);')
+    await expect(object(page, 'other')).toHaveCount(0)
+    await button(page, 'Refresh objects').click()
+    await expect(object(page, 'other')).toBeVisible()
+    await schema.click()
+    await expect(object(page, 'other')).toHaveCount(0)
   })
 
   test('OBJ-07 Activity lists the sessions Rilo opened and refreshes', async ({ page, rilo }) => {
@@ -800,6 +850,44 @@ test.describe('Tabs, drafts and settings', () => {
     await button(page.locator('#tabs .active'), 'Close tab').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(1)
     await expect(dialog(page)).toBeHidden()
+  })
+
+  test('TAB-03 tabs that do not fit are listed behind an arrow', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'Many' })
+    const more = button(page, /more tabs?$/)
+    const list = page.locator('#tabList')
+    const shown = page.locator('#tabs .tab:visible')
+    await expect(more).toBeHidden()
+    for (let i = 1; i < 12; i++) await button(page, 'New query').click()
+    await expect(page.locator('#tabs .active')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('#tabs .active')).toContainText('Query 12')
+    const hidden = 12 - (await shown.count())
+    expect(hidden).toBeGreaterThan(0)
+    await expect(more).toHaveText(String(hidden))
+    // The row cannot scroll, so no tab may be cut off.
+    expect(
+      await page.locator('#tabs').evaluate((el) => {
+        el.scrollTo(50, 50)
+        return [el.scrollLeft, el.scrollTop]
+      }),
+    ).toEqual([0, 0])
+    for (const tab of await shown.all()) await expect(tab).toBeInViewport({ ratio: 1 })
+    await more.click()
+    await expect(list.getByRole('button')).toHaveCount(hidden)
+    await list.getByRole('button', { name: 'Many · Query 2', exact: true }).click()
+    await expect(list).toBeHidden()
+    await expect(page.locator('#tabs .active')).toHaveText('Many · Query 2')
+    await expect(page.locator('#tabs .active')).toBeInViewport({ ratio: 1 })
+    const before = await shown.count()
+    await more.click()
+    await expect(list).toBeVisible()
+    await page.setViewportSize({ width: 1000, height: 840 })
+    await expect(list).toBeHidden()
+    await expect.poll(() => shown.count()).toBeLessThan(before)
+    await page.setViewportSize({ width: 1280, height: 840 })
+    await expect(shown).toHaveCount(before)
+    while (await more.isVisible()) await button(page.locator('#tabs .active'), 'Close tab').click()
+    await expect(shown).toHaveCount(await page.locator('#tabs .tab').count())
   })
 
   test('DRF-01 quitting saves the SQL and restarting restores it offline', async ({
@@ -942,6 +1030,33 @@ test.describe('Tabs, drafts and settings', () => {
     expect(saved(before)).toEqual(['SELECT 1;'])
     await rilo.start()
     await expect(page.locator('.cm-content')).toHaveText('SELECT 2;')
+  })
+
+  test('SET-03 the theme follows the system unless one is chosen', async ({ page, rilo }) => {
+    const [light, dark] = ['rgb(255, 255, 255)', 'rgb(27, 31, 42)']
+    const background = (color: string) =>
+      expect(page.locator('body')).toHaveCSS('background-color', color)
+    const choose = async (theme: string) => {
+      await button(page, 'Settings').click()
+      await dialog(page).getByLabel('Theme').selectOption(theme)
+      await button(dialog(page), 'Save settings').click()
+      await expect(dialog(page)).toBeHidden()
+    }
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await background(dark)
+    await page.emulateMedia({ colorScheme: 'light' })
+    await background(light)
+    await choose('Dark')
+    await background(dark)
+    await rilo.quit()
+    await rilo.start()
+    await page.emulateMedia({ colorScheme: 'light' })
+    await background(dark)
+    await choose('Light')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await background(light)
+    await choose('System')
+    await background(dark)
   })
 
   test('LAY-01 the dividers resize from the keyboard', async ({ page }) => {

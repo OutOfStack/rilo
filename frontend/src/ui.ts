@@ -58,6 +58,20 @@ if (/Win/.test(navigator.platform)) {
     })
 }
 
+/** Applies "light", "dark" or "" for the system's theme. */
+export function setTheme(theme: string) {
+  document.documentElement.style.colorScheme = theme
+  // theme.js reads the address again if the page reloads.
+  history.replaceState(null, '', '?theme=' + theme)
+  paintWindow()
+}
+// The window shows its own background at the edges while it is resized.
+function paintWindow() {
+  const [r, g, b] = getComputedStyle(document.body).backgroundColor.match(/\d+/g)!.map(Number)
+  void Window.SetBackgroundColour(r, g, b, 255)
+}
+matchMedia('(prefers-color-scheme: dark)').onchange = paintWindow
+
 export const modal = $('modal') as HTMLDialogElement
 export function show(title: string, html: string) {
   $('actions').hidePopover()
