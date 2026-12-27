@@ -3,17 +3,20 @@ import { Events } from '@wailsio/runtime'
 import type { profiles, app } from './api'
 import { $, btn, input, icon, escape as h, modal, reason, show } from './ui'
 
-function defaultAlias(env: string, database: string, host: string) {
-  return (env ? env + ' · ' : '') + database + ' @ ' + host
-}
-
-function nameOf(p: profiles.Profile) {
-  return p.Alias || defaultAlias(p.Environment, p.Database, p.Host)
-}
-
-export const shortName = (p: profiles.Profile) => p.Alias || defaultAlias('', p.Database, p.Host)
+export const isSQLite = (p?: profiles.Profile) => p?.Engine === 'sqlite'
+export const engineOf = (p: profiles.Profile) => (isSQLite(p) ? 'SQLite' : 'PostgreSQL')
+// A SQLite database is a file path. Its name is the last part.
+export const databaseOf = (p: profiles.Profile) =>
+  isSQLite(p) ? p.Database.split(/[\\/]/).pop()! : p.Database
+export const shortName = (p: profiles.Profile) =>
+  p.Alias || databaseOf(p) + (isSQLite(p) ? '' : ' @ ' + p.Host)
+const nameOf = (p: profiles.Profile) =>
+  p.Alias || (p.Environment ? p.Environment + ' · ' : '') + shortName(p)
 export const targetOf = (p: profiles.Profile) =>
-  `${p.Username} @ ${p.Host}:${p.Port} / ${p.Database}`
+  isSQLite(p) ? p.Database : `${p.Username} @ ${p.Host}:${p.Port} / ${p.Database}`
+
+const passwordField = (p: profiles.Profile) =>
+  `<label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>`
 
 export function connections(
   focus: (id: string) => void,
@@ -27,13 +30,14 @@ export function connections(
     list = (await api.Profiles()) ?? []
     draw()
   }
-  function postgresBadge(id: string) {
-    const connected = live.has(id)
-    const label = connected ? 'PostgreSQL, connected' : 'PostgreSQL, disconnected'
-    return `<span class="pg${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">PG</span>`
+  function badge(p: profiles.Profile) {
+    const connected = live.has(p.ID)
+    const label = engineOf(p) + (connected ? ', connected' : ', disconnected')
+    return `<span class="badge${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">${isSQLite(p) ? 'SL' : 'PG'}</span>`
   }
   function draw() {
-    $('engine').innerHTML = profile(selected) ? postgresBadge(selected) : icon('db')
+    const current = profile(selected)
+    $('engine').innerHTML = current ? badge(current) : icon('db')
     databases.replaceChildren()
     if (!list.length) {
       databases.innerHTML = '<button class="muted">' + icon('db') + 'Add a connection</button>'
@@ -47,7 +51,7 @@ export function connections(
       row.classList.toggle('connected', live.has(p.ID))
       if (live.has(p.ID)) row.title += ' · Connected'
       row.innerHTML =
-        postgresBadge(p.ID) +
+        badge(p) +
         '<span class="name">' +
         h(shortName(p)) +
         '</span>' +
@@ -97,15 +101,15 @@ export function connections(
       'Connect to ' + nameOf(p),
       `<form autocomplete="off">
  <p class="target">${h(targetOf(p))}</p>
- <p>${p.Guard ? 'Read-only' : 'Writes enabled'} · ${p.TLS ? 'TLS' : 'Unencrypted'}</p>
- <label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>
+ <p>${p.Guard ? 'Read-only' : 'Writes enabled'}${isSQLite(p) ? '' : p.TLS ? ' · TLS' : ' · Unencrypted'}</p>
+ ${isSQLite(p) ? '' : passwordField(p)}
  <p id="feedback" aria-live="polite"></p>
  <div class="row"><button id="edit" type="button" class="outline">Edit connection</button>
  <button type="submit" id="connect" class="primary push">Connect</button></div></form>`,
     )
     $('edit').onclick = () => edit(p, true)
     onSubmit((_, pass) => connect(p, pass))
-    $(p.Remember ? 'connect' : 'password').focus()
+    $(p.Remember || isSQLite(p) ? 'connect' : 'password').focus()
   }
   async function connect(profile: profiles.Profile, pass: string) {
     // The selected tab can be blank or offline. Fall back to the latest connection.
@@ -123,7 +127,7 @@ export function connections(
     if (!list.length) return addProfile()
     show(
       'Connections',
-      `<div class="list">${list.map((p) => `<div class="row"><button>${postgresBadge(p.ID)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [p.Database, p.Environment].filter(Boolean).join(' · ') : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
+      `<div class="list">${list.map((p) => `<div class="row"><button>${badge(p)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [databaseOf(p), p.Environment].filter(Boolean).join(' · ') : isSQLite(p) ? p.Database : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
  <button id="new" class="primary push">${icon('plus')}New connection</button>`,
     )
     document.querySelectorAll<HTMLElement>('.list .row').forEach((row, i) => {
@@ -144,19 +148,29 @@ export function connections(
   }
   function edit(p: profiles.Profile, saved: boolean) {
     const checked = (b: boolean) => (b ? 'checked' : '')
+    const file = isSQLite(p)
     show(
       saved ? 'Edit connection' : 'New connection',
       `<form autocomplete="off">
- <div class="row muted">${icon('db')}PostgreSQL<button type="button" class="push" id="advanced">Edit advanced file ↗</button></div>
- <div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
+ <div class="row muted">${icon('db')}${
+   saved
+     ? engineOf(p)
+     : '<select id="kind" aria-label="Engine"><option value="">PostgreSQL</option><option value="sqlite">SQLite</option></select>'
+ }<button type="button" class="push" id="advanced">Edit advanced file ↗</button></div>
+ ${
+   file
+     ? `<div class="formFile"><label>Database file<input id="db" required value="${h(p.Database)}"></label>
+ <button type="button" id="choose" class="outline">Choose file…</button></div>`
+     : `<div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
  <label>Port<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
  <label>Database<input id="db" required value="${h(p.Database)}"></label>
  <label>Username<input id="user" required value="${h(p.Username)}"></label>
- <label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>
- <label class="row"><input type="checkbox" id="remember" ${checked(p.Remember)}>Remember password in OS vault</label>
+ ${passwordField(p)}
+ <label class="row"><input type="checkbox" id="remember" ${checked(p.Remember)}>Remember password in OS vault</label>`
+ }
  <div class="pair"><label>Alias (optional)<input id="name" value="${h(p.Alias)}"></label>
  <label>Environment (optional)<select id="env"><option value="">None</option><option>Local</option><option>Test</option><option>Prod</option></select></label></div>
- <div class="row"><label class="row"><input id="tls" type="checkbox" ${checked(p.TLS)} aria-describedby="hint">Use TLS</label>
+ <div class="row">${file ? '' : `<label class="row"><input id="tls" type="checkbox" ${checked(p.TLS)} aria-describedby="hint">Use TLS</label>`}
  <label class="row"><input id="safe" type="checkbox" ${checked(p.Guard)} aria-describedby="hint">Read-only mode</label></div>
  <p class="note" id="hint"></p>
  <p id="feedback" aria-live="polite"></p>
@@ -167,28 +181,63 @@ export function connections(
     )
     const env = $('env') as HTMLSelectElement,
       safe = input('safe'),
-      tls = input('tls'),
       feedback = $('feedback')
     env.value = p.Environment
+    const values = (): profiles.Profile => ({
+      ID: p.ID,
+      Engine: p.Engine,
+      Alias: input('name').value.trim(),
+      Environment: env.value,
+      Host: file ? '' : input('host').value.trim(),
+      Port: file ? 0 : input('port').valueAsNumber,
+      Database: file ? input('db').value.trim() : input('db').value,
+      Username: file ? '' : input('user').value,
+      Remember: !file && input('remember').checked,
+      Guard: safe.checked,
+      TLS: !file && input('tls').checked,
+    })
     function rules() {
-      safe.disabled = env.value === 'Prod'
-      if (safe.disabled) safe.checked = true
-      input('name').placeholder = defaultAlias(
-        env.value,
-        input('db').value || 'database',
-        input('host').value.trim() || 'host',
-      )
+      const now = values()
+      input('name').placeholder = nameOf({
+        ...now,
+        Alias: '',
+        Database: now.Database || (file ? 'file' : 'database'),
+        Host: now.Host || 'host',
+      })
       $('hint').textContent =
-        (tls.checked ? '' : 'TLS is off. Traffic is unencrypted. ') +
+        (file || now.TLS ? '' : 'TLS is off. Traffic is unencrypted. ') +
         (safe.checked
-          ? 'Run one query at a time. Writes and imports are blocked.'
+          ? 'Writes and imports are blocked.'
           : 'Writes enabled. Statements outside a transaction commit automatically.')
       feedback.textContent = ''
     }
     const form = document.querySelector('form')!
     form.oninput = rules
+    env.onchange = () => {
+      // A safe default for Prod that can still be turned off.
+      if (env.value === 'Prod') safe.checked = true
+      rules()
+    }
     rules()
-    $('advanced').onclick = () => api.EditAdvanced(p.ID)
+    if (!saved) {
+      const kind = $('kind') as HTMLSelectElement
+      kind.value = p.Engine
+      kind.onchange = async () => {
+        const { Alias, Environment, Guard } = values()
+        const fresh = await api.NewProfile()
+        if (kind.value) fresh.Database = ''
+        edit({ ...fresh, ID: p.ID, Engine: kind.value, Alias, Environment, Guard }, false)
+        $('kind').focus()
+      }
+    }
+    if (file)
+      $('choose').onclick = async () => {
+        const path = await api.ChooseDatabaseFile()
+        if (!path) return
+        input('db').value = path
+        rules()
+      }
+    $('advanced').onclick = () => api.EditAdvanced(p.ID, p.Engine)
     if (saved)
       $('remove').onclick = () => {
         show(
@@ -203,27 +252,15 @@ export function connections(
         }
       }
     onSubmit(async (action, pass) => {
-      const profile = {
-        ID: p.ID,
-        Alias: input('name').value.trim(),
-        Environment: env.value,
-        Host: input('host').value.trim(),
-        Port: input('port').valueAsNumber,
-        Database: input('db').value,
-        Username: input('user').value,
-        Remember: input('remember').checked,
-        Guard: safe.checked,
-        TLS: tls.checked,
-      }
+      const profile = values()
       if (action === 'test') {
         const i = await api.Test(profile, pass)
         feedback.textContent =
-          'Connected · PostgreSQL ' +
+          `Connected · ${engineOf(p)} ` +
           i.Version +
           ' · ' +
           i.Database +
-          ' as ' +
-          i.User +
+          (i.User && ' as ' + i.User) +
           ' · ' +
           i.Latency +
           ' ms'
@@ -242,14 +279,14 @@ export function connections(
       }
       await connect(profile, pass)
     })
-    input(saved ? 'password' : 'host').focus()
+    $(file ? 'db' : saved ? 'password' : 'host').focus()
   }
   function onSubmit(submit: (action: string, pass: string) => Promise<void>) {
     const feedback = $('feedback')
     document.querySelector('form')!.onsubmit = async (e) => {
       e.preventDefault()
       const action = e.submitter?.id || 'connect'
-      const pass = input('password').value
+      const pass = document.querySelector<HTMLInputElement>('#password')?.value ?? ''
       const controls = document.querySelectorAll<
         HTMLInputElement | HTMLButtonElement | HTMLSelectElement
       >('dialog :is(input, select, button):enabled:not(#windowButtons *)')

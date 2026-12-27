@@ -1,14 +1,47 @@
 // Starts the real Rilo backend and a disposable PostgreSQL for the UI tests.
 import { test as base, expect, chromium } from '@playwright/test'
+import type { Browser, Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+interface Server {
+  port: number
+  password: string
+  stop(): void
+}
+
+export interface Rilo {
+  server: Server
+  page: Page
+  dir: string
+  profiles: string
+  pick(path: string): void
+  asked(): string
+  copied(): string
+  start(): Promise<void>
+  exited(): Promise<void>
+  quit(): Promise<void>
+}
+
+export interface ConnectionOptions {
+  port?: number
+  database?: string
+  password?: string
+  alias?: string
+  environment?: string
+  tls?: boolean
+  readOnly?: boolean
+  remember?: boolean
+}
+
 const root = resolve(fileURLToPath(import.meta.url), '../../..')
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 function engine() {
   for (const name of ['podman', 'docker']) {
@@ -61,11 +94,12 @@ async function container(id = 'rilo-ui-test') {
       socket.on('error', () => {})
       socket.on('close', () => nc.kill())
     })
-    await new Promise((done) => tunnel.listen(0, '127.0.0.1', done))
+    await new Promise<void>((done) => tunnel.listen(0, '127.0.0.1', done))
     return {
-      port: tunnel.address().port,
+      port: (tunnel.address() as AddressInfo).port,
       password,
-      sh: (script, input) => execFileSync(cli, ['exec', '-i', id, 'sh', '-c', script], { input }),
+      sh: (script: string, input?: Buffer) =>
+        execFileSync(cli, ['exec', '-i', id, 'sh', '-c', script], { input }),
       stop: () => (tunnel.close(), remove()),
     }
   } catch (err) {
@@ -110,10 +144,10 @@ async function tlsContainer() {
 }
 
 /** Closes the window as a user does. */
-export const close = (page) => page.locator('#closeWindow').click()
+export const close = (page: Page) => page.locator('#closeWindow').click()
 
 /** Calls a Go method on the backend, bypassing the UI. */
-export function call(page, method, ...args) {
+export function call(page: Page, method: string, ...args: unknown[]) {
   // The page has no global runtime, so send its HTTP request. The numbers are in @wailsio/runtime.
   return page.evaluate(
     async (body) => {
@@ -138,7 +172,10 @@ export function call(page, method, ...args) {
   )
 }
 
-export const test = base.extend({
+export const test = base.extend<
+  { rilo: Rilo },
+  { server: Server; tlsServer: Server & { ca: string } }
+>({
   // Started only for the tests that ask for it.
   tlsServer: [
     // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
@@ -164,30 +201,28 @@ export const test = base.extend({
   rilo: [
     async ({ server }, use) => {
       const dir = mkdtempSync(join(tmpdir(), 'rilo-ui-'))
-      let child, page
-      const rilo = {
+      let child!: ChildProcess
+      let page: Page
+      const rilo: Rilo = {
         server,
         // Restarting Rilo opens a new webview, so look the page up on every use.
-        page: new Proxy(
-          {},
-          {
-            get(_, key) {
-              const value = page[key]
-              return typeof value === 'function' ? value.bind(page) : value
-            },
+        page: new Proxy({} as Page, {
+          get(_, key) {
+            const value = Reflect.get(page, key)
+            return typeof value === 'function' ? value.bind(page) : value
           },
-        ),
+        }),
         dir,
         profiles: join(dir, 'profiles'),
         // Answers the next native file or folder dialog. See internal/app/dialogs_uitest.go.
-        pick: (path) => writeFileSync(join(dir, 'dialog'), path),
+        pick: (path: string) => writeFileSync(join(dir, 'dialog'), path),
         asked: () => readFileSync(join(dir, 'dialog.asked'), 'utf8'),
         copied: () => readFileSync(join(dir, 'dialog.copied'), 'utf8'),
         async start() {
           // DevTools of this webview, see uitest.go. A fixed port could reach a Rilo left over from another run.
           const probe = createServer()
-          await new Promise((done) => probe.listen(0, '127.0.0.1', done))
-          const { port } = probe.address()
+          await new Promise<void>((done) => probe.listen(0, '127.0.0.1', done))
+          const { port } = probe.address() as AddressInfo
           probe.close()
           child = spawn(join(root, 'build/ui-test/Rilo.exe'), {
             env: {
@@ -199,7 +234,7 @@ export const test = base.extend({
             },
             stdio: 'ignore',
           })
-          let browser
+          let browser: Browser | void = undefined
           for (let i = 0; !browser; i++) {
             if (child.exitCode !== null) throw Error('Rilo exited at startup.')
             browser = await chromium
@@ -216,7 +251,7 @@ export const test = base.extend({
           // Chromium drops input that arrives before the first paint.
           await page.waitForFunction(() => performance.getEntriesByType('paint').length)
         },
-        exited: () => new Promise((done) => child.once('exit', done)),
+        exited: () => new Promise((done) => child.once('exit', () => done())),
         // Closes the way a user does, so Rilo flushes the drafts first.
         async quit() {
           const exited = rilo.exited()
@@ -235,7 +270,9 @@ export const test = base.extend({
           } catch {} // It exited in the meantime.
         // Remembered passwords live in the real OS vault, so remove the ones this test saved.
         const list = join(rilo.profiles, 'profiles.json')
-        const saved = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')) : []
+        const saved: { ID: string; Remember: boolean }[] = existsSync(list)
+          ? JSON.parse(readFileSync(list, 'utf8'))
+          : []
         for (const p of saved.filter((p) => p.Remember))
           try {
             execFileSync('cmdkey', ['/delete:Rilo:' + p.ID], { stdio: 'ignore' })
@@ -253,7 +290,7 @@ export const test = base.extend({
 })
 
 // Recreates the rilo_ui schema through Rilo's own backend, so no psql is needed.
-export async function seed(page, { server: { port, password } }) {
+export async function seed(page: Page, { server: { port, password } }: Rilo) {
   const p = await call(page, 'NewProfile')
   Object.assign(p, {
     Host: '127.0.0.1',
@@ -269,20 +306,23 @@ export async function seed(page, { server: { port, password } }) {
     c.Token,
     'seed',
     '1',
-    `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
+    [
+      `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
 CREATE SCHEMA rilo_ui;
 CREATE TABLE rilo_ui.items (id int PRIMARY KEY, name text NOT NULL, note text);
 CREATE INDEX items_name ON rilo_ui.items (name);
 INSERT INTO rilo_ui.items VALUES (1, 'bolt', NULL), (2, 'nut', ''), (3, 'gear', '=1+1');
 CREATE VIEW rilo_ui.items_view AS SELECT id, name FROM rilo_ui.items;
 CREATE MATERIALIZED VIEW rilo_ui.items_mv AS SELECT count(*) AS total FROM rilo_ui.items;`,
+    ],
+    500,
   )
   await call(page, 'Disconnect', c.Token)
   if (out.Error) throw Error(out.Error)
 }
 
 /** Fills the new connection form and leaves it open. */
-export async function fillConnection(page, { server }, o = {}) {
+export async function fillConnection(page: Page, { server }: Rilo, o: ConnectionOptions = {}) {
   await page.getByRole('button', { name: 'New connection', exact: true }).click()
   const form = page.getByRole('dialog', { name: 'New connection' })
   await form.getByLabel('Host').fill('127.0.0.1')
@@ -293,13 +333,14 @@ export async function fillConnection(page, { server }, o = {}) {
   await form.getByLabel('Alias (optional)').fill(o.alias ?? '')
   await form.getByLabel('Environment (optional)').selectOption(o.environment ?? '')
   await form.getByLabel('Use TLS').setChecked(o.tls ?? false)
-  if (o.environment !== 'Prod')
+  // Leave the default of Prod alone unless the test sets it.
+  if (o.environment !== 'Prod' || o.readOnly !== undefined)
     await form.getByLabel('Read-only mode').setChecked(o.readOnly ?? false)
   await form.getByLabel('Remember password in OS vault').setChecked(o.remember ?? false)
   return form
 }
 
-export async function connect(page, rilo, o) {
+export async function connect(page: Page, rilo: Rilo, o?: ConnectionOptions) {
   const form = await fillConnection(page, rilo, o)
   await form.getByRole('button', { name: 'Save & connect' }).click()
   await expect(page.locator('#modal')).toBeHidden()
@@ -307,7 +348,7 @@ export async function connect(page, rilo, o) {
 }
 
 /** Replaces the SQL in the open tab. The cursor ends at the end of the text. */
-export async function write(page, sql) {
+export async function write(page: Page, sql: string) {
   const editor = page.getByRole('textbox', { name: 'SQL editor' })
   await editor.click()
   await editor.press('Control+a')
@@ -315,7 +356,7 @@ export async function write(page, sql) {
 }
 
 /** Runs the statement at the cursor and waits for its result. */
-export async function run(page, sql) {
+export async function run(page: Page, sql?: string) {
   if (sql) await write(page, sql)
   await page.keyboard.press('Control+Enter')
   await expect(page.locator('#count')).toHaveText(/\d+ ms/)
@@ -323,11 +364,14 @@ export async function run(page, sql) {
 }
 
 /** Grid contents without the row numbers. */
-export const rows = (page) =>
+export const rows = (page: Page) =>
   page
     .locator('#grid tbody tr')
-    .evaluateAll((list) => list.map((tr) => [...tr.cells].slice(1).map((c) => c.textContent)))
+    .evaluateAll((list: HTMLTableRowElement[]) =>
+      list.map((tr) => [...tr.cells].slice(1).map((c) => c.textContent)),
+    )
 
-export const tab = (page, name) => page.locator('#tabs .tab').filter({ hasText: name })
+export const tab = (page: Page, name: string) =>
+  page.locator('#tabs .tab').filter({ hasText: name })
 
 export { expect }

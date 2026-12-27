@@ -38,16 +38,26 @@ Name: "{autodesktop}\Rilo"; Filename: "{app}\Rilo.exe"; Tasks: desktopicon
 Filename: "{app}\Rilo.exe"; Description: "{cm:LaunchProgram,Rilo}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// Windows refuses write access to a running program. Copies in other folders do not matter.
+function InstalledRiloRuns: Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := FileExists(ExpandConstant('{app}\Rilo.exe'));
+  if Result then
+    try
+      Stream := TFileStream.Create(ExpandConstant('{app}\Rilo.exe'), fmOpenReadWrite or fmShareDenyNone);
+      Stream.Free;
+      Result := False;
+    except
+    end;
+end;
+
 function RiloClosed: Boolean;
 begin
   Result := True;
-  while Result and (FindWindowByClassName('RiloWindow') <> 0) do
-    Result := SuppressibleMsgBox('Close Rilo to continue.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
-end;
-
-function InitializeSetup: Boolean;
-begin
-  Result := RiloClosed;
+  while Result and InstalledRiloRuns do
+    Result := SuppressibleMsgBox('Setup cannot change Rilo.exe. Close Rilo if it is open, then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
 
 function InitializeUninstall: Boolean;
@@ -70,7 +80,7 @@ var
 begin
   Result := '';
   if not RiloClosed then
-    Result := 'Rilo is open.'
+    Result := 'Rilo.exe is in use or cannot be changed.'
   else if not HasWebView2 then
   begin
     ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');

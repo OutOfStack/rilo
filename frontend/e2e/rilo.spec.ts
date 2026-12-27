@@ -2,7 +2,10 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type { Locator, Page } from '@playwright/test'
 import {
+  call,
   close,
   connect,
   expect,
@@ -13,20 +16,22 @@ import {
   tab,
   test,
   write,
-} from './app.mjs'
+} from './app.ts'
+import type { ConnectionOptions, Rilo } from './app.ts'
 
-const dialog = (page) => page.locator('#modal')
-const feedback = (page) => page.locator('#feedback')
-const alert = (page) => page.locator('#grid [role=alert]')
-const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+const dialog = (page: Page) => page.locator('#modal')
+const feedback = (page: Page) => page.locator('#feedback')
+const alert = (page: Page) => page.locator('#grid [role=alert]')
+const button = (scope: Page | Locator, name: string) =>
+  scope.getByRole('button', { name, exact: true })
 
 /** Runs the text and returns the single value it selects. */
-async function value(page, sql) {
+async function value(page: Page, sql: string) {
   await run(page, sql)
   return (await rows(page))[0][0]
 }
 
-async function disconnect(page) {
+async function disconnect(page: Page) {
   await page.locator('#profile').click()
   await button(dialog(page), 'Disconnect').click()
 }
@@ -57,10 +62,17 @@ test.describe('Connections', () => {
     await form.getByLabel('Environment (optional)').selectOption('Prod')
     await expect(alias).toHaveAttribute('placeholder', 'Prod · postgres @ 127.0.0.1')
     await expect(form.getByLabel('Read-only mode')).toBeChecked()
-    await expect(form.getByLabel('Read-only mode')).toBeDisabled()
     await expect(hint).toContainText('Writes and imports are blocked')
-    await form.getByLabel('Environment (optional)').selectOption('Test')
-    await expect(form.getByLabel('Read-only mode')).toBeEnabled()
+    await form.getByLabel('Read-only mode').uncheck()
+    await expect(hint).toContainText('Writes enabled')
+    await form.getByLabel('Use TLS').uncheck()
+    await button(form, 'Save & connect').click()
+    await expect(page.locator('#environment')).toHaveText('PROD')
+    await expect(page.locator('#guard')).toHaveText('Writes enabled')
+    await disconnect(page)
+    await button(page, 'Reconnect').click()
+    await button(dialog(page), 'Edit connection').click()
+    await expect(dialog(page).getByLabel('Read-only mode')).not.toBeChecked()
   })
 
   test('CON-03 Test connection reports the server without saving', async ({ page, rilo }) => {
@@ -92,7 +104,7 @@ test.describe('Connections', () => {
     ['missing database', { database: 'rilo_missing' }, 'database does not exist'],
     ['TLS against a server without it', { tls: true }, 'Check host, port and server TLS support'],
     ['closed port', { port: 1 }, 'connection failed. Check host and port'],
-  ])
+  ] as const)
     test('CON-05 a failed connection explains why: ' + name, async ({ page, rilo }) => {
       const form = await fillConnection(page, rilo, options)
       await button(form, 'Save & connect').click()
@@ -260,7 +272,7 @@ test.describe('TLS', () => {
 })
 
 // "Edit advanced file" opens Notepad, so write the TOML file it would edit.
-async function saveWithOptions(page, rilo, toml, options) {
+async function saveWithOptions(page: Page, rilo: Rilo, toml: string, options?: ConnectionOptions) {
   const form = await fillConnection(page, rilo, options)
   await button(form, 'Save').click()
   await expect(page.locator('#heading')).toHaveText('Connections')
@@ -326,17 +338,26 @@ test.describe('Queries', () => {
     await expect(page.locator('#exportData')).toBeDisabled()
   })
 
-  test('SQL-06 read-only mode blocks writes and multiple statements', async ({ page, rilo }) => {
+  test('SQL-06 read-only mode runs several queries and blocks writes', async ({ page, rilo }) => {
     await seed(page, rilo)
     await connect(page, rilo, { readOnly: true })
     await run(page, 'DELETE FROM rilo_ui.items;')
     await expect(alert(page)).toContainText('Read-only mode blocks writes')
     await run(page, 'WITH gone AS (DELETE FROM rilo_ui.items RETURNING *) SELECT * FROM gone;')
     await expect(alert(page)).toContainText('25006')
-    await write(page, 'SELECT 1; SELECT 2;')
+    await write(page, "SELECT ';'; COMMIT; DELETE FROM rilo_ui.items;")
     await page.keyboard.press('Control+a')
     await run(page)
-    await expect(alert(page)).toContainText('Read-only mode runs one query at a time')
+    await expect(alert(page)).toContainText('Statement 2: Read-only mode blocks writes')
+    await write(page, 'SELECT 1; -- first\nSELECT 2;')
+    await page.keyboard.press('Control+a')
+    await run(page)
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveText(['1 · SELECT 1', '2 · SELECT 1'])
+    for (const [i, cell] of ['1', '2'].entries()) {
+      await page.locator('#sets').selectOption({ index: i })
+      expect(await rows(page)).toEqual([[cell]])
+    }
     expect(await value(page, 'SELECT count(*) FROM rilo_ui.items;')).toBe('3')
   })
 
@@ -374,7 +395,7 @@ test.describe('Queries', () => {
     await connect(page, rilo)
     await write(page, 'SELECT pg_sleep(30);')
     await page.locator('#run').click()
-    await expect(page.locator('#grid')).toHaveText('Waiting for PostgreSQL…')
+    await expect(page.locator('#grid')).toHaveText('Waiting for the database…')
     // Give the server time to start the statement.
     await page.waitForTimeout(1000)
     await button(page, 'Cancel').click()
@@ -389,11 +410,24 @@ test.describe('Queries', () => {
     await expect(alert(page)).toHaveText('Statement cancelled after timeout.')
   })
 
-  test('SQL-11 limits the preview to 500 rows', async ({ page, rilo }) => {
+  test('SQL-11 Row limit bounds the preview', async ({ page, rilo }) => {
     await connect(page, rilo)
+    const limit = page.getByLabel('Row limit')
+    const count = page.locator('#count')
+    await expect(limit).toHaveValue('500')
     await run(page, 'SELECT * FROM generate_series(1, 501);')
-    await expect(page.locator('#count')).toHaveText(/^500 rows · \d+ ms · Preview limited$/)
+    await expect(count).toHaveText(/^500 rows · \d+ ms · Preview limited$/)
     await expect(page.locator('#grid tbody tr')).toHaveCount(500)
+    await limit.fill('501')
+    await page.locator('#run').click()
+    await expect(count).toHaveText(/^501 rows · \d+ ms$/)
+    await limit.fill('99999')
+    await run(page, 'SELECT * FROM generate_series(1, 20000);')
+    await expect(limit).toHaveValue('10000')
+    await expect(count).toHaveText(/^10000 rows · \d+ ms · Preview limited$/)
+    await limit.fill('')
+    await limit.press('Tab')
+    await expect(limit).toHaveValue('500')
   })
 
   test('SQL-12 distinguishes NULL and escapes HTML', async ({ page, rilo }) => {
@@ -421,11 +455,155 @@ test.describe('Queries', () => {
   })
 })
 
+test.describe('SQLite', () => {
+  /** Creates a file with Node's own SQLite, so Rilo opens a database it did not write. */
+  function database(rilo: Rilo) {
+    const file = join(rilo.dir, 'shop.db')
+    const db = new DatabaseSync(file)
+    db.exec(`CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, photo BLOB);
+CREATE INDEX items_photo ON items (photo);
+CREATE VIEW names AS SELECT name FROM items;
+INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
+    db.close()
+    return file
+  }
+  async function form(page: Page) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    await dialog(page).getByLabel('Engine').selectOption('SQLite')
+    return dialog(page)
+  }
+  async function open(page: Page, file: string, readOnly = false) {
+    const editor = await form(page)
+    await editor.getByLabel('Database file').fill(file)
+    await editor.getByLabel('Read-only mode').setChecked(readOnly)
+    await button(editor, 'Save & connect').click()
+    await expect(dialog(page)).toBeHidden()
+    await expect(page.locator('#status')).toContainText('SQLite')
+  }
+
+  test('LITE-01 picks a file, tests it and connects without a password', async ({ page, rilo }) => {
+    const file = database(rilo)
+    const editor = await form(page)
+    for (const name of ['Host', 'Port', 'Username', 'Password', 'Use TLS'])
+      await expect(editor.getByLabel(name)).toHaveCount(0)
+    await expect(editor.getByLabel('Read-only mode')).toBeChecked()
+    await button(editor, 'Choose file…').click()
+    await expect(editor.getByLabel('Database file')).toHaveValue('')
+    rilo.pick(file)
+    await button(editor, 'Choose file…').click()
+    await expect(editor.getByLabel('Database file')).toHaveValue(file)
+    await expect(editor.getByLabel('Alias (optional)')).toHaveAttribute('placeholder', 'shop.db')
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(/^Connected · SQLite 3\.\S+ · shop\.db · \d+ ms$/)
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#alias')).toHaveText('shop.db')
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^SQLite 3\.\S+ · .+shop\.db$/)
+    await expect(page.locator('#databases').getByLabel('SQLite, connected')).toBeVisible()
+    await expect(page.locator('#activity')).toBeDisabled()
+    await run(page)
+    expect((await rows(page))[0][0]).toMatch(/^3\./)
+    await disconnect(page)
+    await button(page, 'Reconnect').click()
+    await expect(dialog(page).locator('#password')).toHaveCount(0)
+    await button(dialog(page), 'Connect').click()
+    await expect(page.locator('#status')).toContainText('SQLite')
+  })
+
+  test('LITE-02 a file that is not a database explains why', async ({ page, rilo }) => {
+    const editor = await form(page)
+    const text = join(rilo.dir, 'notes.db')
+    writeFileSync(text, 'Only text. '.repeat(100))
+    for (const [file, error] of [
+      ['shop.db', 'choose a database file with its full path'],
+      [join(rilo.dir, 'missing.db'), 'database file does not exist'],
+      [text, 'not a SQLite database, or it is encrypted'],
+    ]) {
+      await editor.getByLabel('Database file').fill(file)
+      await button(editor, 'Save & connect').click()
+      await expect(feedback(page)).toContainText(error)
+    }
+    expect(existsSync(join(rilo.dir, 'missing.db'))).toBe(false)
+  })
+
+  test('LITE-03 browses, edits and imports', async ({ page, rilo }) => {
+    await open(page, database(rilo))
+    await expect(page.locator('#tree .object')).toHaveText(['items', 'namesV'])
+    await page.getByRole('button', { name: 'items, table' }).dblclick()
+    await expect(page.locator('#grid tbody tr')).toHaveCount(2)
+    expect(await rows(page)).toEqual([
+      ['1', 'bolt', 'NULL'],
+      ['2', 'nut', "X'00FF'"],
+    ])
+    await button(page, 'Actions for items').click()
+    await button(page, 'Details…').click()
+    for (const text of ['"name" TEXT NOT NULL', 'PRIMARY KEY ("id")', 'CREATE INDEX items_photo'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+
+    await run(page, 'BEGIN;')
+    await run(page, 'DELETE FROM items;')
+    await expect(page.locator('#grid')).toHaveText('DELETE 2')
+    await button(page, 'Rollback').click()
+    await expect(page.locator('#rollback')).toBeHidden()
+    expect(await value(page, 'SELECT count(*) FROM items;')).toBe('2')
+
+    const csv = join(rilo.dir, 'rows.csv')
+    writeFileSync(csv, 'id,name\n3,gear\n4,\n')
+    rilo.pick(csv)
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('2 rows appended')
+    expect(rilo.asked()).toContain('shop.db / "main"."items"')
+    await button(dialog(page), 'Close').click()
+    writeFileSync(csv, 'name\nnew\nbolt\n')
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('data row 2: UNIQUE constraint failed: items.name')
+    await button(dialog(page), 'Close').click()
+    expect(await value(page, 'SELECT count(*) FROM items;')).toBe('4')
+  })
+
+  test('LITE-04 read-only mode leaves the file unchanged', async ({ page, rilo }) => {
+    const file = database(rilo)
+    const before = readFileSync(file)
+    await open(page, file, true)
+    for (const sql of ['DELETE FROM items;', 'WITH x AS (SELECT 1) DELETE FROM items;']) {
+      await run(page, sql)
+      await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    }
+    expect(await value(page, 'SELECT count(*) FROM items;')).toBe('2')
+    await button(page, 'Actions for items').click()
+    await expect(button(page, 'Import CSV…')).toBeDisabled()
+    expect(readFileSync(file).equals(before)).toBe(true)
+  })
+
+  test('LITE-05 runs a trigger as one statement and reports errors', async ({ page, rilo }) => {
+    await open(page, database(rilo))
+    await run(
+      page,
+      'CREATE TRIGGER t AFTER INSERT ON items BEGIN\n  SELECT 1;\n  UPDATE items SET photo = 1;\nEND;',
+    )
+    await expect(page.locator('#source')).toHaveText('L1–4')
+    await expect(page.locator('#grid')).toHaveText('CREATE')
+    await run(page, 'SELECT missing_column FROM items;')
+    await expect(alert(page)).toHaveText('no such column: missing_column (position 8)')
+    await write(
+      page,
+      'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n;',
+    )
+    await page.locator('#run').click()
+    await button(page, 'Cancel').click()
+    await expect(alert(page)).toHaveText('Statement cancelled.')
+  })
+})
+
 test.describe('Objects', () => {
   test.beforeEach(({ page, rilo }) => seed(page, rilo))
 
-  const object = (page, name) => page.locator('#tree .object').filter({ hasText: name })
-  async function find(page, text) {
+  const object = (page: Page, name: string) =>
+    page.locator('#tree .object').filter({ hasText: name })
+  async function find(page: Page, text: string) {
     await page.keyboard.press('Control+p')
     await expect(page.locator('#filter')).toBeFocused()
     await page.keyboard.insertText(text)
@@ -463,11 +641,11 @@ test.describe('Objects', () => {
   test('OBJ-03 Generate SQL opens drafts that cannot change rows', async ({ page, rilo }) => {
     await connect(page, rilo)
     for (const [kind, sql] of [
-      ['UPDATE', 'WHERE false;'],
-      ['DELETE', /DELETE FROM "rilo_ui"\."items"\s*WHERE false;/],
+      ['UPDATE', 'WHERE 1 = 0;'],
+      ['DELETE', /DELETE FROM "rilo_ui"\."items"\s*WHERE 1 = 0;/],
       ['INSERT', 'VALUES ($1, $2, $3);'],
       ['DDL', 'CREATE TABLE "rilo_ui"."items"'],
-    ]) {
+    ] as const) {
       await find(page, 'rilo_ui.items')
       await button(page, 'Actions for items').click()
       await button(page, 'Generate SQL…').click()
@@ -495,7 +673,7 @@ test.describe('Objects', () => {
       ['items', true],
       ['items_view', false],
       ['items_mv', false],
-    ]) {
+    ] as const) {
       await find(page, 'rilo_ui.items')
       await button(page, 'Actions for ' + name).click()
       await expect(page.locator('#importData')).toBeEnabled({ enabled })
@@ -520,19 +698,40 @@ test.describe('Objects', () => {
     await expect(object(page, 'fresh')).toHaveCount(0)
   })
 
-  test('OBJ-07 Activity lists the sessions Rilo opened', async ({ page, rilo }) => {
+  test('OBJ-07 Activity lists the sessions Rilo opened and refreshes', async ({ page, rilo }) => {
     await connect(page, rilo)
     await run(page, 'SELECT 1;')
     await button(page, 'Activity').click()
     await expect(page.locator('#heading')).toHaveText('Activity · postgres')
     await expect(dialog(page).locator('tbody tr', { hasText: 'Rilo' }).first()).toBeVisible()
+    // Rilo's own session is always 0 seconds in its state, but not connected for 0 seconds.
+    await expect(dialog(page).locator('thead')).toContainText(/connected.*state.*in state/)
+    await expect(async () => {
+      await button(dialog(page), 'Refresh').click()
+      const own = dialog(page).locator('tbody tr', { hasText: 'active' }).first()
+      await expect(own).toContainText(/00:00:0[1-9]/, { timeout: 500 })
+    }).toPass()
+
+    const other = await call(page, 'NewProfile')
+    const { port, password } = rilo.server
+    Object.assign(other, { Host: '127.0.0.1', Port: port, Username: 'postgres', TLS: false })
+    const { Token } = await call(page, 'Connect', other, password, '')
+    const out = await call(page, 'Run', Token, 'other', '1', ['SELECT pg_backend_pid()'], 500)
+    const session = dialog(page).getByRole('cell', { name: out.Results[0].Rows[0][0], exact: true })
+    await expect(session).toHaveCount(0)
+    await button(dialog(page), 'Refresh').click()
+    await expect(session).toBeVisible()
+    await expect(button(dialog(page), 'Refresh')).toBeFocused()
+    await call(page, 'Disconnect', Token)
+    await button(dialog(page), 'Refresh').click()
+    await expect(session).toHaveCount(0)
   })
 
   test('OBJ-08 Import CSV appends rows, or none if the file is wrong', async ({ page, rilo }) => {
     await connect(page, rilo)
     const file = join(rilo.dir, 'rows.csv')
     rilo.pick(file)
-    async function load(csv) {
+    async function load(csv: string) {
       writeFileSync(file, csv)
       await find(page, 'rilo_ui.items')
       await button(page, 'Actions for items').click()
@@ -561,7 +760,8 @@ test.describe('Objects', () => {
 
 test.describe('Tabs, drafts and settings', () => {
   const pid = 'SELECT pg_backend_pid();'
-  const saved = (dir) => readdirSync(dir).map((name) => readFileSync(join(dir, name), 'utf8'))
+  const saved = (dir: string) =>
+    readdirSync(dir).map((name) => readFileSync(join(dir, name), 'utf8'))
 
   test('TAB-01 each tab and database keeps its own session and results', async ({ page, rilo }) => {
     await connect(page, rilo, { alias: 'First' })
@@ -746,7 +946,7 @@ test.describe('Tabs, drafts and settings', () => {
 
   test('LAY-01 the dividers resize from the keyboard', async ({ page }) => {
     const results = page.getByRole('separator', { name: 'Results height' })
-    const height = async () => (await page.locator('#grid').boundingBox()).height
+    const height = async () => (await page.locator('#grid').boundingBox())!.height
     const before = await height()
     await results.press('ArrowUp')
     await expect(results).toHaveAttribute('aria-valuenow', '65')

@@ -6,7 +6,7 @@
     "build": "tsc --noEmit && vite build",
     "dev": "vite --host 127.0.0.1",
     "lint": "oxlint --deny-warnings src test e2e && tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test": "node --test test/*.test.ts",
     "test:ui": "playwright test -c e2e"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
+    "@types/node": "^22.20.8",
     "oxlint": "1.99.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"

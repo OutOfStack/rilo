@@ -5,7 +5,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine"
 )
 
 // ExpireIdleForTest runs an idle sweep without sleeping.
@@ -27,6 +27,6 @@ func DraftsPendingForTest(a *App) bool {
 var ExportRows = exportRows
 
 // ImportCSVForTest runs a preapproved import without opening native dialogs.
-func ImportCSVForTest(a *App, token string, file io.Reader, obj postgres.Relation) (string, error) {
+func ImportCSVForTest(a *App, token string, file io.Reader, obj engine.Relation) (string, error) {
 	return a.importCSV(token, file, obj, func(string) bool { return true })
 }

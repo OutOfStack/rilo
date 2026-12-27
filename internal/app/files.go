@@ -17,8 +17,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -34,8 +33,8 @@ var (
 )
 
 // EditAdvanced opens the profile’s TOML settings in a system editor.
-func (a *App) EditAdvanced(id string) error {
-	path, err := a.store.Advanced(id)
+func (a *App) EditAdvanced(id, engine string) error {
+	path, err := a.store.Advanced(id, engine)
 	if err != nil {
 		return err
 	}
@@ -113,14 +112,14 @@ func (a *App) save(name string, write func(io.Writer) error) error {
 }
 
 // Export saves the loaded rows in the selected format.
-func (a *App) Export(result postgres.Result, format string) error {
+func (a *App) Export(result engine.Result, format string) error {
 	if format != "csv" && format != "jsonl" {
 		return errExportFormat
 	}
 	return a.save("rilo-results."+format, func(w io.Writer) error { return exportRows(w, result, format) })
 }
 
-func exportRows(w io.Writer, r postgres.Result, format string) error {
+func exportRows(w io.Writer, r engine.Result, format string) error {
 	for _, row := range r.Rows {
 		if len(row) != len(r.Columns) {
 			return errRowWidth
@@ -132,7 +131,7 @@ func exportRows(w io.Writer, r postgres.Result, format string) error {
 	return exportCSV(w, r)
 }
 
-func exportJSONL(w io.Writer, r postgres.Result) error {
+func exportJSONL(w io.Writer, r engine.Result) error {
 	seen := map[string]bool{}
 	for _, c := range r.Columns {
 		if seen[c.Name] {
@@ -153,7 +152,7 @@ func exportJSONL(w io.Writer, r postgres.Result) error {
 	return nil
 }
 
-func exportCSV(w io.Writer, r postgres.Result) error {
+func exportCSV(w io.Writer, r engine.Result) error {
 	writer := csv.NewWriter(w)
 	fields := make([]string, len(r.Columns))
 	for i, c := range r.Columns {
@@ -197,8 +196,11 @@ func safeCell(s string) string {
 	return s
 }
 
+// ChooseDatabaseFile asks for a SQLite file. A cancelled dialog returns an empty path.
+func (a *App) ChooseDatabaseFile() (string, error) { return a.dialogs.openDatabase() }
+
 // ImportCSV previews a local file and appends approved rows in one transaction.
-func (a *App) ImportCSV(token string, obj postgres.Relation) (string, error) {
+func (a *App) ImportCSV(token string, obj engine.Relation) (string, error) {
 	if _, err := a.importTarget(token); err != nil {
 		return "", err
 	}
@@ -230,7 +232,7 @@ func (a *App) importTarget(token string) (profiles.Target, error) {
 	return w.target, nil
 }
 
-func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, approve func(string) bool) (string, error) {
+func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, approve func(string) bool) (string, error) {
 	connection, err := a.importTarget(token)
 	if err != nil {
 		return "", err
@@ -247,104 +249,40 @@ func (a *App) importCSV(token string, file io.Reader, obj postgres.Relation, app
 	if err != nil {
 		return "", fmt.Errorf("read header: %w", err)
 	}
-	fields, params := make([]string, len(names)), make([]string, len(names))
+	fields := make([]string, len(names))
 	for i, name := range names {
 		if name == "" || strings.ContainsRune(name, 0) {
 			return "", errColumnName
 		}
 		fields[i] = pgx.Identifier{name}.Sanitize()
-		params[i] = fmt.Sprintf("$%d", i+1)
 	}
-	row, err := reader.Read()
+	first, err := reader.Read()
 	if err != nil {
 		return "", fmt.Errorf("read first data row: %w", err)
 	}
 	target := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
-	sample := strings.Join(row, " | ")
+	sample := strings.Join(first, " | ")
 	if len(sample) > 300 {
 		sample = sample[:300] + "…"
 	}
-	if !approve(fmt.Sprintf("Append to %s @ %s:%d / %s / ", connection.Username, connection.Host, connection.Port, connection.Database) + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. Empty fields are empty strings. The entire import is one transaction.") {
+	if !approve("Append to " + connection.Address() + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. Empty fields are empty strings. The entire import is one transaction.") {
 		return "", nil
 	}
-	// Lease only after the dialogs. The query timeout applies to each batch of rows, not the whole file.
+	// Lease only after the dialogs. Engines bound their own work, because an import can take long.
 	ctx, s, done, err := a.lease(token, "", "", true)
 	if err != nil {
 		return "", err
 	}
 	defer done()
-	c := s.conn
-	bounded := func(run func(context.Context) error) error {
-		batchCtx, stop := context.WithTimeout(ctx, connection.QueryTimeout())
-		defer stop()
-		return run(batchCtx)
-	}
-	var tx pgx.Tx
-	err = bounded(func(ctx context.Context) (e error) {
-		tx, e = c.Begin(ctx)
-		return e
+	count, err := s.conn.Append(ctx, target, fields, func(yield func([]string, error) bool) {
+		for row, e := first, error(nil); !errors.Is(e, io.EOF); row, e = reader.Read() {
+			if !yield(row, e) {
+				return
+			}
+		}
 	})
 	if err != nil {
 		return "", err
-	}
-	defer func() {
-		// Rollback must still work when the import was cancelled.
-		clean, stop := context.WithTimeout(context.WithoutCancel(ctx), connection.QueryTimeout())
-		defer stop()
-		if rollbackErr := tx.Rollback(clean); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			postgres.Close(ctx, c)
-		}
-	}()
-	sql := "INSERT INTO " + target + " (" + strings.Join(fields, ",") + ") VALUES (" + strings.Join(params, ",") + ")"
-	batch := &pgconn.Batch{}
-	count, pending, size := 0, 0, 0
-	send := func() error {
-		if pending == 0 {
-			return nil
-		}
-		sendErr := bounded(func(ctx context.Context) error {
-			results := c.PgConn().ExecBatch(ctx, batch)
-			for results.NextResult() {
-				if _, e := results.ResultReader().Close(); e == nil {
-					count++
-				}
-			}
-			return results.Close()
-		})
-		batch, pending, size = &pgconn.Batch{}, 0, 0
-		if sendErr != nil {
-			// The server skips the rest of a batch after an error, so count stops before the bad row.
-			return fmt.Errorf("data row %d: %w", count+1, sendErr)
-		}
-		return nil
-	}
-	for ; err == nil; row, err = reader.Read() {
-		args := make([][]byte, len(row))
-		for i, v := range row {
-			args[i] = []byte(v)
-			size += len(v)
-		}
-		if pending == 0 {
-			batch.ExecParams(sql, args, nil, nil, nil)
-		} else {
-			// Reuse the statement parsed for the first row of this batch.
-			batch.ExecPrepared("", args, nil, nil)
-		}
-		pending++
-		if pending == 200 || size >= 1<<20 {
-			if e := send(); e != nil {
-				return "", e
-			}
-		}
-	}
-	if e := send(); e != nil {
-		return "", e
-	}
-	if !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	if err := bounded(tx.Commit); err != nil {
-		return "", fmt.Errorf("commit failed. Check the target before retrying: %w", err)
 	}
 	return fmt.Sprintf("%d rows appended to %s", count, target), nil
 }

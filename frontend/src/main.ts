@@ -1,15 +1,15 @@
 import { basicSetup } from 'codemirror'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { PostgreSQL, sql } from '@codemirror/lang-sql'
+import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import { EditorState, Prec } from '@codemirror/state'
 import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
 import * as api from './api'
-import type { postgres } from './api'
+import type { engine } from './api'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
-import { scope } from './scope'
+import { scope, split } from './scope'
 import { changed, discard, settings } from './drafts'
-import { connections, shortName, targetOf } from './connections'
+import { connections, databaseOf, engineOf, isSQLite, shortName, targetOf } from './connections'
 import { catalog } from './catalog'
 import { table } from './results'
 
@@ -19,7 +19,7 @@ interface Tab {
   title: string
   state: EditorState
   running?: string
-  out?: postgres.Outcome
+  out?: engine.Outcome
   source?: { doc: EditorState['doc']; sql: string; from?: number; label: string }
   index: number
 }
@@ -56,7 +56,6 @@ const extensions = [
       { tag: tags.invalid, textDecoration: 'underline wavy #a5313e' },
     ]),
   ),
-  sql({ dialect: PostgreSQL }),
   EditorView.contentAttributes.of({ 'aria-label': 'SQL editor' }),
   EditorView.decorations.compute(['doc', 'selection'], (state) => {
     const r = range(state)
@@ -96,6 +95,7 @@ function createTab(
     doc,
     extensions: [
       extensions,
+      sql({ dialect: isSQLite(db.profile(profileID)) ? SQLite : PostgreSQL }),
       profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
     ],
   })
@@ -151,7 +151,7 @@ function renderTabs() {
     const tab = document.createElement('div')
     tab.className = 'row tab' + (current === t ? ' active' : '')
     const p = db.profile(t.profileID)
-    const label = p?.Alias || p?.Database || 'Deleted profile'
+    const label = p ? p.Alias || databaseOf(p) : 'Deleted profile'
     tab.classList.toggle('offline', !db.live.has(t.profileID))
     tab.title = p ? targetOf(p) : label
     tab.innerHTML =
@@ -245,12 +245,17 @@ function renderResults() {
           ? ''
           : '<div class="empty">' +
             (running
-              ? 'Waiting for PostgreSQL…'
+              ? 'Waiting for the database…'
               : token
                 ? 'Run a statement to see results here.'
                 : 'Choose a connection to start.') +
             '</div>')
   grid.scrollTop = grid.scrollLeft = 0
+}
+const limit = input('limit')
+limit.onchange = () => {
+  const rows = limit.value ? Math.trunc(limit.valueAsNumber) : 500
+  limit.value = String(Math.min(Number(limit.max), Math.max(1, rows)))
 }
 sets.onchange = () => {
   current.index = sets.selectedIndex
@@ -275,8 +280,11 @@ async function execute(text: string, label: string, from?: number) {
   tab.running = String(++nextRun)
   renderTabs()
   renderResults()
+  const p = db.profile(tab.profileID)
+  // PostgreSQL guards one statement at a time. SQLite separates statements itself.
+  const statements = p?.Guard && !isSQLite(p) ? split(text) : [text]
   try {
-    tab.out = await api.Run(token, tab.id, tab.running, text)
+    tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
     tab.index = 0
     tab.source = { doc, sql: text, from, label }
   } finally {
@@ -325,18 +333,23 @@ $('exportData').onclick = () => {
       await api.Export(result, fmt)
     }
 }
-$('activity').onclick = async () => {
+async function activity(button: HTMLButtonElement) {
   const requested = token
   const out = await api.Activity(requested)
-  if (token !== requested) return
+  // The dialog can be closed while it refreshes.
+  if (token !== requested || !button.isConnected) return
   if (out.Error) throw Error(out.Error)
   show(
     'Activity · ' + $('database').textContent,
     '<div class="wideTable">' +
       table(out.Results![0]) +
-      '</div><p>Current client sessions visible to your role. Rilo uses a separate session for metadata.</p>',
+      '</div><div class="row"><p>Current client sessions visible to your role. Rilo uses a separate session for metadata.</p><button id="reload" class="outline push">Refresh</button></div>',
   )
+  const reload = btn('reload')
+  reload.onclick = () => activity(reload)
+  if (button.id === 'reload') reload.focus()
 }
+$('activity').onclick = () => activity(btn('activity'))
 $('guide').onclick = () => api.ShowGuide()
 window.addEventListener(
   'keydown',
@@ -352,7 +365,15 @@ window.addEventListener(
 function focusProfile(id: string) {
   const tab = recent.get(id) || tabs.find((t) => t.profileID === id)
   if (tab) activate(tab)
-  else newTab('SELECT current_database(), current_user;', '', false, id)
+  else
+    newTab(
+      isSQLite(db.profile(id))
+        ? 'SELECT sqlite_version();'
+        : 'SELECT current_database(), current_user;',
+      '',
+      false,
+      id,
+    )
 }
 
 function profileChanged(id: string, retargeted = false) {
@@ -381,25 +402,26 @@ function selectDatabase() {
     })
   }
   db.select(id)
-  target = p ? p.Username + ' @ ' + (p.Alias || p.Host + ':' + p.Port) + ' / ' + p.Database : ''
+  target = !p
+    ? ''
+    : p.Alias && !isSQLite(p)
+      ? p.Username + ' @ ' + p.Alias + ' / ' + p.Database
+      : targetOf(p)
   $('alias').textContent = p ? shortName(p) : 'Connect'
   $('database').hidden = !p?.Alias
-  $('database').textContent = p?.Database || ''
+  $('database').textContent = p ? databaseOf(p) : ''
   $('environment').textContent = p?.Environment.toUpperCase() || ''
   $('environment').className = 'tag ' + (p?.Environment.toLowerCase() || '')
   $('environment').hidden = !p?.Environment
-  btn('activity').disabled = !c
+  btn('activity').disabled = !c || isSQLite(p)
   btn('reconnect').hidden = !p || !!c
   $('guard').innerHTML = !c ? '' : p?.Guard ? icon('lock') + 'Read-only' : 'Writes enabled'
   $('status').textContent =
     c && p
-      ? 'PostgreSQL ' +
-        c.Info.Version +
-        ' · ' +
-        p.Host +
-        ':' +
-        p.Port +
-        (p.TLS ? ' · TLS verified' : ' · Unencrypted')
+      ? `${engineOf(p)} ${c.Info.Version} · ` +
+        (isSQLite(p)
+          ? p.Database
+          : p.Host + ':' + p.Port + (p.TLS ? ' · TLS verified' : ' · Unencrypted'))
       : 'Disconnected'
   $('dot').className = c ? 'dot' : 'dot off'
 }

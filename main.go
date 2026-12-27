@@ -22,6 +22,9 @@ var assets embed.FS
 // testOptions lets UI test builds open the webview to Playwright.
 var testOptions = func(*application.Options, *application.WebviewWindowOptions) {}
 
+// windowProc sees window messages before Wails. It is set only on Windows.
+var windowProc func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool)
+
 func main() {
 	// A desktop profile is self-contained. Do not inherit libpq defaults or service files.
 	for _, entry := range os.Environ() {
@@ -53,9 +56,8 @@ func main() {
 		Services:   []application.Service{application.NewService(desktop)},
 		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		ShouldQuit: desktop.ShouldQuit,
-		// The installer looks for this class to see whether Rilo is open.
-		Windows: application.WindowsOptions{WndClass: "RiloWindow"},
-		Mac:     application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Windows:    application.WindowsOptions{WndProcInterceptor: windowProc},
 		// Two windows on the same data would overwrite each other's autosaved SQL.
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: instanceID(dir),

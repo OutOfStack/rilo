@@ -36,13 +36,13 @@ To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) a
 
 - [main.go](main.go) embeds the frontend and wires the application into Wails.
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
-- [internal/engine/postgres](internal/engine/postgres) handles PostgreSQL connections, execution, and catalog queries.
+- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler.
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
 ## Lint and test
 
-Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL integration test is opt-in.
+Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL integration test is opt-in. The SQLite tests use temporary files and always run.
 
 Before linting a clean checkout, run `make build` to install frontend dependencies and generate the embedded assets and Wails bindings.
 

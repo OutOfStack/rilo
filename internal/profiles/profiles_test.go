@@ -99,12 +99,11 @@ func TestProfilePolicy(t *testing.T) {
 	}
 	p.Guard = false
 	p.Environment = "Prod"
-	if p.Validate() == nil {
-		t.Fatal("unguarded prod")
+	if err := p.Validate(); err != nil {
+		t.Fatal("read-only mode is optional", err)
 	}
 	s := profiles.Store{Dir: t.TempDir()}
-	p.Guard = true
-	path, err := s.Advanced(p.ID)
+	path, err := s.Advanced(p.ID, p.Engine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +133,45 @@ func TestProfilePolicy(t *testing.T) {
 		if _, err = s.Resolve(p, ""); err == nil || strings.Contains(err.Error(), "secret-value") {
 			t.Fatal("expected redacted config error", err)
 		}
+	}
+}
+
+func Test_Advanced_SQLite(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := profiles.Store{Dir: dir}
+	p := profiles.Profile{ID: profiles.New().ID, Engine: profiles.SQLite, Database: filepath.Join(dir, "shop.db")}
+	defaults, err := s.Resolve(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.Advanced(p.ID, p.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil || strings.Contains(string(data), "postgres") || strings.Contains(string(data), "ca_file") {
+		t.Fatalf("server settings in a SQLite file: %s %v", data, err)
+	}
+	target, err := s.Resolve(p, "")
+	if err != nil || target.IdleMinutes != defaults.IdleMinutes || target.ConnectTimeout() != defaults.ConnectTimeout() || target.QueryTimeout() != defaults.QueryTimeout() {
+		t.Fatal("the untouched file changes the defaults", err)
+	}
+}
+
+func Test_Validate_SQLite(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "shop.db")
+	p := profiles.Profile{ID: profiles.New().ID, Engine: profiles.SQLite, Database: file}
+	if err := p.Validate(); err != nil {
+		t.Fatal("a file needs no host or username", err)
+	}
+	p.Database = "shop.db"
+	if p.Validate() == nil {
+		t.Fatal("relative path accepted")
+	}
+	p.Database, p.Engine = file, "oracle"
+	if p.Validate() == nil {
+		t.Fatal("unknown engine accepted")
 	}
 }

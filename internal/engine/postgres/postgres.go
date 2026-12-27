@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -40,22 +41,19 @@ var (
 	errServerRejected   = errors.New("PostgreSQL rejected connection")
 )
 
-// Info describes the verified database and the session used to connect.
-type Info struct {
-	Version  string
-	User     string
-	Database string
-	Schema   string
-	PID      uint32
-	Latency  int64
+// Conn is one PostgreSQL session.
+type Conn struct {
+	pg      *pgx.Conn
+	guard   bool
+	timeout time.Duration
 }
 
 // Connect opens a PostgreSQL session using only the resolved target settings.
-func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
+func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, t.ConnectTimeout())
 	defer cancel()
-	var info Info
+	var info engine.Info
 	// Parse a constant, then assign validated fields directly. Never interpolate a DSN.
 	cfg, err := pgx.ParseConfig("host=127.0.0.1 port=5432 sslmode=disable sslcertmode=disable user=rilo password=unused dbname=postgres")
 	if err != nil {
@@ -91,20 +89,25 @@ func Connect(ctx context.Context, t profiles.Target) (*pgx.Conn, Info, error) {
 	}
 	err = c.QueryRow(ctx, "SELECT current_user, current_database(), COALESCE(current_schema(), '')").Scan(&info.User, &info.Database, &info.Schema)
 	if err != nil || info.Database != t.Database {
-		Close(ctx, c)
+		closeConn(ctx, c)
 		return nil, info, errDatabaseMismatch
 	}
 	info.Version = c.PgConn().ParameterStatus("server_version")
 	info.PID = c.PgConn().PID()
 	info.Latency = time.Since(start).Milliseconds()
-	return c, info, nil
+	return &Conn{pg: c, guard: t.Guard, timeout: t.QueryTimeout()}, info, nil
 }
 
 // Close gives a session a short cleanup window even after its request was cancelled.
-func Close(ctx context.Context, c *pgx.Conn) {
-	if c == nil {
-		return
-	}
+func (c *Conn) Close(ctx context.Context) { closeConn(ctx, c.pg) }
+
+// Closed reports whether the session is lost.
+func (c *Conn) Closed() bool { return c.pg.IsClosed() }
+
+// InTransaction reports whether an explicit transaction is open, even a failed one.
+func (c *Conn) InTransaction() bool { return !c.pg.IsClosed() && c.pg.PgConn().TxStatus() != 'I' }
+
+func closeConn(ctx context.Context, c *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	_ = c.Close(ctx)
@@ -141,60 +144,27 @@ func connectError(err error, secure bool) error {
 	}
 }
 
-// Column describes a result field and its PostgreSQL type.
-type Column struct{ Name, Type string }
-
-// Result holds one statement’s preview. A nil cell represents SQL NULL.
-type Result struct {
-	Columns   []Column
-	Rows      [][]*string
-	Tag       string
-	Truncated bool
-}
-
-// Outcome records the results and final session state for a run.
-type Outcome struct {
-	Results []Result
-	Error   string
-	Tx      string
-	Elapsed int64
-	Closed  bool
-}
-
-type budget struct{ rows, bytes int }
-
-func (b *budget) read(c *pgx.Conn, r *pgconn.ResultReader) (Result, error) {
-	result := Result{Columns: []Column{}, Rows: [][]*string{}}
+func (c *Conn) read(preview *engine.Preview, r *pgconn.ResultReader) (engine.Result, error) {
+	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
 	for _, f := range r.FieldDescriptions() {
 		typ := fmt.Sprintf("oid %d", f.DataTypeOID)
-		if t, ok := c.TypeMap().TypeForOID(f.DataTypeOID); ok {
+		if t, ok := c.pg.TypeMap().TypeForOID(f.DataTypeOID); ok {
 			typ = t.Name
 		}
-		result.Columns = append(result.Columns, Column{f.Name, typ})
+		result.Columns = append(result.Columns, engine.Column{Name: f.Name, Type: typ})
 	}
 	for r.NextRow() {
-		if b.rows == 0 || b.bytes <= 0 {
-			result.Truncated = true
-			break
-		}
 		raw := r.Values()
 		row := make([]*string, len(raw))
 		for i, v := range raw {
-			b.bytes -= len(v) + 8
-			if b.bytes < 0 {
-				break
-			}
 			if v != nil {
 				s := string(v)
 				row[i] = &s
 			}
 		}
-		if b.bytes < 0 {
-			result.Truncated = true
+		if !preview.Keep(&result, row) {
 			break
 		}
-		result.Rows = append(result.Rows, row)
-		b.rows--
 	}
 	// Drain rows beyond the preview. Cancelling here could undo later statements.
 	tag, err := r.Close()
@@ -204,10 +174,14 @@ func (b *budget) read(c *pgx.Conn, r *pgconn.ResultReader) (Result, error) {
 
 var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|show|table|explain)\b`)
 
-// Run executes the supplied SQL and drains results beyond the preview limit.
-func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome) {
+// Run executes the supplied statements and drains results beyond the preview limit.
+func (c *Conn) Run(ctx context.Context, statements []string, limit int) engine.Outcome {
+	return c.run(ctx, statements, limit, c.guard)
+}
+
+func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bool) (out engine.Outcome) {
 	start := time.Now()
-	pg := c.PgConn()
+	pg := c.pg.PgConn()
 	defer func() {
 		out.Elapsed = time.Since(start).Milliseconds()
 		out.Tx = string(pg.TxStatus())
@@ -216,66 +190,92 @@ func Run(ctx context.Context, c *pgx.Conn, sql string, guard bool) (out Outcome)
 			out.Error = "Session lost. Outcome unknown. Check the server before retrying."
 		}
 	}()
+	sql := strings.Join(statements, "\n")
 	if strings.TrimSpace(sql) == "" || strings.ContainsRune(sql, 0) {
 		out.Error = "Select non-empty SQL without NUL characters."
 		return out
 	}
-	b := budget{rows: 500, bytes: 5 << 20}
-	var err error
-	completed := 0
+	preview := engine.NewPreview(limit)
 	if guard {
 		if pg.TxStatus() != 'I' {
 			out.Error = "Finish the current transaction first."
 			return out
 		}
-		if !guardedRead.MatchString(sql) {
-			out.Error = "Read-only mode blocks writes. Select a single query such as SELECT."
-			return out
+		out.Results, out.Error = c.runGuarded(ctx, statements, preview)
+		return out
+	}
+	var err error
+	completed := 0
+	multi := pg.Exec(ctx, sql)
+	for multi.NextResult() {
+		var result engine.Result
+		result, err = c.read(preview, multi.ResultReader())
+		if len(out.Results) < engine.MaxResults {
+			out.Results = append(out.Results, result)
+		} else {
+			out.Error = "Only the first 100 statement results are shown."
 		}
-		// The extended protocol accepts exactly one statement. PostgreSQL enforces read-only.
-		if _, err = c.Exec(ctx, "BEGIN READ ONLY"); err == nil {
-			var result Result
-			result, err = b.read(c, pg.ExecParams(ctx, sql, nil, nil, nil, nil))
-			out.Results = []Result{result}
-			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			_, rollbackErr := c.Exec(clean, "ROLLBACK")
-			stop()
-			if rollbackErr != nil {
-				Close(ctx, c)
-			}
+		if err != nil {
+			break
 		}
-	} else {
-		multi := pg.Exec(ctx, sql)
-		for multi.NextResult() {
-			var result Result
-			result, err = b.read(c, multi.ResultReader())
-			if len(out.Results) < 100 {
-				out.Results = append(out.Results, result)
-			} else {
-				out.Error = "Only the first 100 statement results are shown."
-			}
-			if err != nil {
-				break
-			}
-			completed++
-		}
-		if e := multi.Close(); err == nil {
-			err = e
-		}
+		completed++
+	}
+	if e := multi.Close(); err == nil {
+		err = e
 	}
 	if err != nil {
-		out.Error = runError(ctx, err, guard, completed)
+		out.Error = runError(ctx, err)
+		if completed > 0 {
+			out.Error += " Earlier statements may have rolled back."
+		}
 	}
 	return out
 }
 
-func runError(ctx context.Context, err error, guard bool, completed int) string {
+// runGuarded gives every statement its own read-only transaction and stops at the first error.
+func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *engine.Preview) ([]engine.Result, string) {
+	var results []engine.Result
+	note := ""
+	for i, sql := range statements {
+		where := ""
+		if len(statements) > 1 {
+			where = fmt.Sprintf("Statement %d: ", i+1)
+		}
+		if !guardedRead.MatchString(sql) {
+			return results, where + "Read-only mode blocks writes. Only queries such as SELECT can run."
+		}
+		_, err := c.pg.Exec(ctx, "BEGIN READ ONLY")
+		if err == nil {
+			var result engine.Result
+			// The extended protocol accepts exactly one statement, so none can end this transaction and write.
+			result, err = c.read(preview, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil))
+			if len(results) < engine.MaxResults {
+				results = append(results, result)
+			} else {
+				note = "Only the first 100 statement results are shown."
+			}
+			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			_, rollbackErr := c.pg.Exec(clean, "ROLLBACK")
+			stop()
+			if rollbackErr != nil {
+				c.Close(ctx)
+				return results, "" // The caller reports the lost session.
+			}
+		}
+		if err != nil {
+			return results, where + runError(ctx, err)
+		}
+	}
+	return results, note
+}
+
+func runError(ctx context.Context, err error) string {
 	var pe *pgconn.PgError
 	if !errors.As(err, &pe) {
 		return "Request interrupted. Outcome unknown."
 	}
-	if guard && pe.Code == codeSyntaxError && strings.Contains(pe.Message, "multiple commands") {
-		return "Read-only mode runs one query at a time. Select one statement."
+	if pe.Code == codeSyntaxError && strings.Contains(pe.Message, "multiple commands") {
+		return "Could not separate the statements. Select and run them one at a time."
 	}
 	message := fmt.Sprintf("%s · %s", pe.Code, pe.Message)
 	if pe.Position > 0 {
@@ -286,9 +286,6 @@ func runError(ctx context.Context, err error, guard bool, completed int) string 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			message = "Statement cancelled after timeout."
 		}
-	}
-	if completed > 0 {
-		message += " Earlier statements may have rolled back."
 	}
 	return message
 }

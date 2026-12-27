@@ -1,18 +1,17 @@
 ---
 name: ui-tests
-description: Run, extend or manually check Rilo's UI tests. Use when a change affects what a user sees or does in Rilo, when asked to test the app end to end, to run a manual test case, or to start Rilo without the user's saved connections.
+description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Playwright cannot cover. Use when asked to run the UI tests or a manual case, to add or change a UI test case, or to start Rilo without the user's saved connections.
 ---
 
 # Rilo UI tests
 
-1. Find the cases below that cover the change. Run them by ID while working.
-2. Update or [add cases](#adding-a-case) for new behavior, including its error messages.
-3. Run `make test-ui` in full before finishing. It takes about 4 minutes, so run it in the background.
-4. Run the [manual cases](#manual-cases) only when asked, or when the change touches a native dialog or the window frame and you can control the desktop. Otherwise report them as not run.
+- **Asked to run this skill:** run all [manual cases](#manual-cases), or only the ones named. They need desktop control.
+- **Automated cases** need no agent. Anyone runs them with `make test-ui`, which takes about 4 minutes. While changing the UI, run only the affected cases by ID. Run the full suite only when asked for it.
+- **New behavior:** update or [add cases](#adding-a-case), including its error messages.
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against a real PostgreSQL server. The cases below are automated in [rilo.spec.mjs](../../../frontend/e2e/rilo.spec.mjs). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against a real PostgreSQL server. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -36,7 +35,7 @@ npm run test:ui -- -g SQL-03            # by ID
 RILO_SHOW_WINDOW=1 npm run test:ui      # show the window
 ```
 
-The window opens off screen. Screenshots and page snapshots of failures go to `rilo-ui-results` in the system temporary folder.
+The window opens off screen and never takes the keyboard, so you can keep working. Screenshots and page snapshots of failures go to `rilo-ui-results` in the system temporary folder.
 
 **How it works.** The tests build Rilo with the `uitest` tag, which opens a DevTools port of its webview on 127.0.0.1. Playwright attaches to that port and drives the app's own window. Release builds leave this code out. Each test gets a new Rilo process and data folder.
 
@@ -66,7 +65,7 @@ Each test starts disconnected. Tests that call `seed` start with this data:
 | ID | Steps | Expected |
 | --- | --- | --- |
 | CON-01 | Launch with no profiles. Click **Add a connection**. | Footer shows **Disconnected** and **Activity** is disabled. Port is 5432, database `postgres`. **Use TLS** and **Read-only mode** are on, **Remember** is off. |
-| CON-02 | Toggle **Use TLS**. Set **Environment** to Prod, then Test. | The hint warns only while TLS is off. The alias placeholder follows the environment. Prod checks and locks **Read-only mode**, Test unlocks it. |
+| CON-02 | Toggle **Use TLS**. Set **Environment** to Prod. Turn **Read-only mode** off, connect and edit the connection. | The hint warns only while TLS is off. The alias placeholder follows the environment. Prod checks **Read-only mode**. After turning it off and connecting, the header shows **Writes enabled** and the choice is saved. |
 | CON-03 | Fill the form. Click **Test connection**, then close. | Shows version, database, user and latency. Nothing is saved or connected. |
 | CON-04 | Save & connect with an alias and Prod. Run the starter query. | Header shows alias, **PROD** and **Read-only**. Footer shows version, endpoint and **Unencrypted**. The query returns `postgres`, `postgres`. |
 | CON-05 | Connect with a wrong password, a missing database, TLS against a non-TLS server, a closed port. | Each shows its own reason. The form stays usable and Rilo stays disconnected. |
@@ -99,14 +98,26 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | SQL-03 | Click the arrow beside **Run**, then **Run script**. | The preview shows the whole script. The selector lists both results and switches between them. |
 | SQL-04 | Run a query, edit it, click the source link. | The link reads **Earlier SQL** and shows the original. The edit is kept. |
 | SQL-05 | Select a missing column. | Shows code 42703, the message and position 8. **Export** is disabled. |
-| SQL-06 | In read-only mode run `DELETE`, a `DELETE` inside `WITH`, then two statements at once. | All three are refused. The table still has 3 rows. |
+| SQL-06 | In read-only mode run `DELETE`, a `DELETE` inside `WITH`, a script with `COMMIT` before `DELETE`, then two `SELECT`s at once. | The first three are refused and the script names statement 2. The two queries give two results. The table still has 3 rows. |
 | SQL-07 | `BEGIN`, delete all rows, **Rollback**. Repeat with **Commit**. | The tab shows **TX** while open. 3 rows remain after rollback, 0 after commit. |
 | SQL-08 | `BEGIN`, then divide by zero. | Shows **Transaction failed** with **Rollback** and no **Commit**. The tab works after rollback. |
 | SQL-09 | Run `pg_sleep(30)` and click **Cancel**. | The statement is cancelled and the session stays usable. |
 | SQL-10 | Set `query_timeout_seconds = 1` and run `pg_sleep(30)`. | **Statement cancelled after timeout.** |
-| SQL-11 | Select 501 rows. | Shows 500 rows and **Preview limited**. |
+| SQL-11 | Select 501 rows. Set **Row limit** to 501, then 99999, then clear it. | Shows 500 rows and **Preview limited**, then all 501. 99999 becomes 10000 and an empty field becomes 500. |
 | SQL-12 | Select NULL, an empty string, the text `NULL` and HTML. | Only the real NULL is styled as NULL. HTML appears as text. |
 | SQL-13 | Export 3 rows as CSV and as JSON Lines. | Both files are written. CSV flattens NULL and escapes `=1+1`. JSON Lines keeps NULL and empty string distinct. |
+
+### SQLite
+
+The tests create the database files with Node's own SQLite.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| LITE-01 | Choose **SQLite**. Cancel **Choose file…**, then pick a file. Test, connect, run the starter query, disconnect and reconnect. | The form has no host, username, password or TLS. The alias placeholder is the file name. Badge, header and footer show SQLite and the path. **Activity** is disabled. Reconnecting asks for no password. |
+| LITE-02 | Connect with a relative path, a missing file and a text file. | Each shows its own reason. The missing file is not created. |
+| LITE-03 | Preview a table, open **Details**, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
+| LITE-04 | In read-only mode run `DELETE` and `WITH … DELETE`. | Both are refused, **Import CSV** is disabled and the file is unchanged. |
+| LITE-05 | Run a `CREATE TRIGGER` with the cursor in it. Select a missing column. Cancel an endless query. | The whole trigger runs as L1–4. The error shows position 8. **Statement cancelled.** |
 
 ### Objects
 
@@ -114,11 +125,11 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | --- | --- | --- |
 | OBJ-01 | Press `Ctrl+P`, type `rilo_ui.items`, press Enter twice. | Finds the table, view and materialized view. A new tab previews 3 rows. An unknown name shows **No matching objects**. |
 | OBJ-02 | Open **… → Details** on `items`. | Lists the columns, the primary key and `items_name`. |
-| OBJ-03 | Generate UPDATE, DELETE, INSERT and DDL. | Each opens in a new tab without running. UPDATE and DELETE end in `WHERE false`. |
+| OBJ-03 | Generate UPDATE, DELETE, INSERT and DDL. | Each opens in a new tab without running. UPDATE and DELETE end in `WHERE 1 = 0`. |
 | OBJ-04 | **Copy schema**, then **Copy**. | Copies names and types without row values. |
 | OBJ-05 | Open **…** on each object, then on the table in read-only mode. | **Import CSV** is enabled only for the writable table. |
 | OBJ-06 | Create a table, then **Refresh objects**. Collapse the schema. | The table appears after refreshing and collapsing hides it. |
-| OBJ-07 | Click **Activity** after a query. | Lists sessions named `Rilo`. |
+| OBJ-07 | Click **Activity** after a query. Click **Refresh** after another session opens, then after it closes. | Lists sessions named `Rilo` with the time connected and the time in their state. The other session appears, then disappears. |
 | OBJ-08 | Import 2 valid rows. Import a file whose second row repeats a key. | The question shows target and first row, then 2 rows are in the table with an empty string kept. The bad file names data row 2 and adds nothing. |
 
 ### Tabs, drafts and settings
@@ -165,11 +176,12 @@ Record each ID as pass, fail or not run, with what appeared on screen. Do not ma
 | MAN-02 | Export to an existing file. Answer **No** to the replace question. Save again and answer **Yes**. | **No** leaves the file unchanged. **Yes** replaces it without a second question. |
 | MAN-03 | Save a CSV with header `name,note` and rows `Cid,` and `Dee,hi`. Use **… → Import CSV** on `people` and confirm. | The question shows the target, columns and first row. Rilo reports 2 rows appended. Cid's note is an empty string, not NULL. |
 | MAN-04 | **Settings → Choose folder…**, pick an empty folder, **Save settings**. | Open tabs are copied there as `.sql` files. The old files remain. |
-| MAN-05 | Disconnect. Open **Edit connection → Edit advanced file**. | A TOML template opens in the text editor with a 30 minute idle timeout. |
+| MAN-05 | Disconnect. Open **Edit connection → Edit advanced file**. Repeat for a new SQLite connection. | A TOML template opens in the text editor with a 30 minute idle timeout. The SQLite one has only the three timeouts. |
 | MAN-06 | Click **Show usage guide**. | The file manager opens with `SKILL.md` selected. |
 | MAN-07 | Reconnect. Run `BEGIN` and close the window. Answer **No**, then close again and answer **Yes**. | Rilo warns about the open transaction both times. **No** keeps it running, **Yes** closes it. |
 | MAN-08 | With `RILO_DATA_DIR` set to one folder, launch `build/bin/Rilo.exe` twice. Minimize the first window before the second launch. | The first window returns. No second window opens. |
-| MAN-09 | Drag the window by an empty part of the header. Double-click the header, then drag it down. Right-click the header. Drag the top edge. Press `Win+Left`. | The window moves, maximizes, restores with the **Maximize** icon, shows the window menu, resizes and snaps. |
+| MAN-09 | Drag the window by an empty part of the header. Double-click the header, then drag it down. Right-click the header of the normal window, then of the maximized one. Drag the top edge. Press `Win+Left`. | The window moves, maximizes, restores with the **Maximize** icon, resizes and snaps. The window menu offers **Move**, **Size** and **Maximize** on a normal window and only **Restore** of these four on a maximized one. |
+| MAN-10 | Add a connection, choose **SQLite** and click **Choose file…**. Pick a `.db` file, then **Save & connect**. | The dialog lists only SQLite files until **All files** is chosen. The path fills in, Rilo connects and the tables appear. |
 
 ## Adding a case
 
