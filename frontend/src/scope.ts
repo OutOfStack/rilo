@@ -125,17 +125,16 @@ export function scope(
   clickhouse = false,
 ): { from: number; to: number } | null {
   if (from !== to) return sql.slice(from, to).trim() ? { from, to } : null
+  let found: { from: number; to: number } | null = null
   for (const s of scan(sql, clickhouse)) {
-    if (from > s.end) continue
     // A caret squeezed between two statements (a;|b) belongs to neither.
-    const apart = clickhouse
-      ? /^(?:$|[ \t\r\n\f\v;]|--|\/[*/]|#[ !])/
-      : /^(?:$|[ \t\r\n\f\v;]|--|\/\*)/
-    const touchesNext = from === s.end && !apart.test(sql.slice(from, from + 2))
+    if (found) return s.from === from ? null : found
+    if (from > s.end) continue
     // A caret before the start is in the gap between statements.
-    return s.closed && from >= s.from && !touchesNext ? { from: s.from, to: s.to } : null
+    if (!s.closed || from < s.from) return null
+    found = { from: s.from, to: s.to }
   }
-  return null
+  return found
 }
 
 /** Every statement in order. Unfinished text is kept last, so the database can report it. */

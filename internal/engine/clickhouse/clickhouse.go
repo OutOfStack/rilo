@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -35,7 +34,6 @@ const (
 )
 
 var (
-	errInvalidCA        = errors.New("ca_file contains no valid PEM certificates")
 	errDatabaseMismatch = errors.New("could not verify the connected database")
 	errDatabaseMissing  = errors.New("database does not exist")
 	errCertificate      = errors.New("TLS certificate verification failed. Check host and advanced ca_file")
@@ -93,14 +91,11 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 	}
 	options.ClientInfo.Products = append(options.ClientInfo.Products, struct{ Name, Version string }{Name: "Rilo", Version: "0"})
 	if t.TLS {
-		options.TLS = &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12}
-		if t.CAFile != "" {
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(t.CA) {
-				return nil, engine.Info{}, errInvalidCA
-			}
-			options.TLS.RootCAs = roots
+		config, err := t.TLSConfig()
+		if err != nil {
+			return nil, engine.Info{}, err
 		}
+		options.TLS = config
 		// Without a password, the driver would log in with a client certificate.
 		options.HttpHeaders = map[string]string{"X-ClickHouse-SSL-Certificate-Auth": "off"}
 	}
@@ -187,7 +182,6 @@ var (
 	parallelWith   = regexp.MustCompile(`(?is)\bparallel(\W+|\W*(/\*|--|//|#).*\b)with\b`)
 	// A needless session does no harm, so this only looks for the word.
 	changesSession = regexp.MustCompile(`(?is)^\s*(set|use|execute|create\b.*\btemporary)\b`)
-	changesDefault = regexp.MustCompile(`(?i)^\s*use\b`)
 	firstWord      = regexp.MustCompile(`^[\s(]*(\w+)`)
 	serverVersion  = regexp.MustCompile(`\s*\(version [^()]*(\([^()]*\))?\)\s*$`)
 )
@@ -224,7 +218,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		}
 		result, err := c.run(ctx, statement, preview)
 		if err != nil {
-			out.Error = where + strings.TrimSuffix(describe(ctx, err), ".") + "."
+			out.Error = where + describe(ctx, err) + "."
 			if ctx.Err() != nil && !c.guard && (!guardedRead.MatchString(statement) || mentionsInsert.MatchString(statement) || parallelWith.MatchString(statement)) {
 				out.Error += " ClickHouse keeps the changes it already made."
 			}
@@ -234,11 +228,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			out.Error += earlier
 			return out
 		}
-		if len(out.Results) < engine.MaxResults {
-			out.Results = append(out.Results, result)
-		} else {
-			out.Error = "Only the first 100 statement results are shown."
-		}
+		out.Add(result)
 	}
 	return out
 }
@@ -286,11 +276,11 @@ func (c *Conn) run(ctx context.Context, sql string, preview *engine.Preview) (en
 		return result, err
 	}
 	c.session = session
-	if changesDefault.MatchString(sql) {
-		c.database = ""
-	}
 	if word := firstWord.FindStringSubmatch(sql); word != nil {
 		result.Tag = strings.ToUpper(word[1])
+	}
+	if result.Tag == "USE" {
+		c.database = ""
 	}
 	if len(result.Columns) > 0 {
 		result.Tag += fmt.Sprintf(" %d", len(result.Rows))
@@ -307,6 +297,8 @@ func (c *Conn) kill(ctx context.Context, id string) {
 
 // query calls each for every row until it returns false.
 func (c *Conn) query(ctx context.Context, sql string, each func([]*string) bool, args ...any) ([]engine.Column, error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	columns := []engine.Column{}
 	stream, err := c.db.QueryFormat(ctx, format, sql, args...)
 	if err != nil {
@@ -330,6 +322,7 @@ func (c *Conn) query(ctx context.Context, sql string, each func([]*string) bool,
 				columns[i].Type = text(kind)
 			}
 		case !each(row):
+			stop() // Otherwise Close waits for up to 64 KB more.
 			return columns, nil
 		}
 	}
@@ -372,27 +365,28 @@ func text(v *string) string {
 	return *v
 }
 
+// describe returns the message without its final period.
 func describe(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "Statement cancelled after timeout."
+		return "Statement cancelled after timeout"
 	case ctx.Err() != nil:
-		return "Statement cancelled."
+		return "Statement cancelled"
 	case errors.Is(err, bufio.ErrTooLong):
-		return "A row is larger than 32 MB. Select fewer columns."
+		return "A row is larger than 32 MB. Select fewer columns"
 	case strings.Contains(err.Error(), "trailing FORMAT clause"):
-		return "Remove the FORMAT clause. Rilo shows every result as a table."
+		return "Remove the FORMAT clause. Rilo shows every result as a table"
 	}
 	if e, ok := errors.AsType[*ch.Exception](err); ok {
 		if e.Code == codeSessionNotFound {
-			return "The server ended this tab's session. Its SET, USE and temporary tables are gone. Run again to continue without them."
+			return "The server ended this tab's session. Its SET, USE and temporary tables are gone. Run again to continue without them"
 		}
-		return fmt.Sprintf("%d · %s", e.Code, serverVersion.ReplaceAllString(e.Message, ""))
+		return fmt.Sprintf("%d · %s", e.Code, strings.TrimSuffix(serverVersion.ReplaceAllString(e.Message, ""), "."))
 	}
 	if e, ok := errors.AsType[*ch.HTTPError](err); ok {
-		return fmt.Sprintf("The server answered with HTTP status %d.", e.StatusCode)
+		return fmt.Sprintf("The server answered with HTTP status %d", e.StatusCode)
 	}
-	return "Request interrupted. Outcome unknown."
+	return "Request interrupted. Outcome unknown"
 }
 
 // Quote returns a dotted name with quoted parts. ClickHouse reads backslashes in it as escapes.

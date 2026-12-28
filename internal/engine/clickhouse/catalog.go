@@ -11,11 +11,13 @@ import (
 var errObjectMissing = errors.New("object no longer exists. Refresh the list")
 
 const (
-	userDatabases  = " NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"
-	queryDatabases = "SELECT name FROM system.databases WHERE name" + userDatabases + " ORDER BY name"
+	userDatabases = " NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"
+	// An empty database has one row without a table name.
 	// Materialized views keep their rows in tables named .inner.view or .inner_id.uuid.
-	queryTables = `SELECT database, name, multiIf(engine = 'View', 'v', engine LIKE '%View', 'm', engine = 'Dictionary', 'f', 'r')
- FROM system.tables WHERE database` + userDatabases + ` AND NOT match(name, '^[.]inner(_id)?[.]') ORDER BY database, name`
+	queryTables = `SELECT d.name, t.name, multiIf(coalesce(t.name, '') = '', '', t.engine = 'View', 'v', t.engine LIKE '%View', 'm', t.engine = 'Dictionary', 'f', 'r')
+ FROM system.databases AS d LEFT JOIN (SELECT database, name, engine FROM system.tables
+ WHERE NOT match(name, '^[.]inner(_id)?[.]')) AS t ON t.database = d.name
+ WHERE d.name` + userDatabases + ` ORDER BY d.name, t.name`
 	queryColumns = "SELECT database, table, name FROM system.columns WHERE database" + userDatabases + " ORDER BY database, table, position"
 
 	ofObject           = " WHERE database = {database:String} AND table = {table:String}"
@@ -28,10 +30,6 @@ const (
 
 // Catalog lists the databases of the server with their tables, views and columns.
 func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
-	databases, err := c.rows(ctx, queryDatabases)
-	if err != nil {
-		return nil, err
-	}
 	tables, err := c.rows(ctx, queryTables)
 	if err != nil {
 		return nil, err
@@ -45,17 +43,9 @@ func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 		key := [2]string{r[0], r[1]}
 		names[key] = append(names[key], r[2])
 	}
-	members := map[string][]engine.Relation{}
-	for _, r := range tables {
-		members[r[0]] = append(members[r[0]], engine.Relation{Schema: r[0], Name: r[1], Kind: r[2], Columns: names[[2]string{r[0], r[1]}]})
-	}
-	list := []engine.Relation{}
-	for _, r := range databases {
-		if len(members[r[0]]) == 0 {
-			// An entry without a name keeps an empty database visible.
-			list = append(list, engine.Relation{Schema: r[0]})
-		}
-		list = append(list, members[r[0]]...)
+	list := make([]engine.Relation, len(tables))
+	for i, r := range tables {
+		list[i] = engine.Relation{Schema: r[0], Name: r[1], Kind: r[2], Columns: names[[2]string{r[0], r[1]}]}
 	}
 	return list, nil
 }
@@ -83,8 +73,8 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 	}
 	for _, r := range columns {
 		name := Quote(r[0])
-		d.Fields = append(d.Fields, name+" "+r[1])
 		column := name + " " + r[1]
+		d.Fields = append(d.Fields, column)
 		if r[2] != "" {
 			column += " " + r[2] + " " + r[3]
 		}

@@ -158,6 +158,10 @@ func Test_ClickHouse_StopsQueries(t *testing.T) {
 	out = run("SELECT arrayStringConcat(arrayMap(i -> repeat('x', 1000000), range(40))) UNION ALL SELECT toString(sum(sipHash64(number))) FROM system.numbers -- large")
 	require.Contains(t, out.Error, "A row is larger than 32 MB.")
 	require.Zero(t, running("large"))
+	out, err = a.Run(w.Token, "a", "run", []string{"SELECT sleepEachRow(0.05) FROM numbers(200) SETTINGS max_block_size = 1"}, 1)
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
+	require.Less(t, out.Elapsed, int64(2000), "a full preview must not wait for more rows")
 	require.Empty(t, run("SELECT 1").Error, "the session must not stay locked")
 }
 

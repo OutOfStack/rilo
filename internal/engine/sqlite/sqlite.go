@@ -155,11 +155,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			}
 			return out
 		}
-		if len(out.Results) < engine.MaxResults {
-			out.Results = append(out.Results, result)
-		} else {
-			out.Error = "Only the first 100 statement results are shown."
-		}
+		out.Add(result)
 		completed++
 	}
 	return out

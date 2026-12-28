@@ -83,11 +83,11 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 }
 
 func importError(ctx context.Context, err error, added int) error {
+	message := describe(ctx, err)
 	e, ok := errors.AsType[*ch.Exception](err)
 	if !ok {
-		return fmt.Errorf("%w. Later rows may have been added too", partial(errors.New(strings.TrimSuffix(describe(ctx, err), ".")), added)) //nolint:err113 // Built from the cause.
+		return fmt.Errorf("%w. Later rows may have been added too", partial(errors.New(message), added)) //nolint:err113 // Built from the cause.
 	}
-	message := strings.TrimSuffix(describe(ctx, err), ".")
 	if at := failedAt.FindStringSubmatch(e.Message); at != nil {
 		row, _ := strconv.Atoi(at[1])
 		// What follows repeats the values of several rows.

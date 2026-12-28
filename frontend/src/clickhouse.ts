@@ -16,7 +16,7 @@ export const ClickHouse = SQLDialect.define({
   doubleDollarQuotedStrings: true,
   identifierQuotes: '"`',
   types: types.join(' ').toLowerCase(),
-  keywords: `add after alias all alter and anti any array as asc asof attach between by case cast
+  keywords: `add after alias all alter and anti any as asc asof attach between by case cast
     check cluster codec column comment constraint create cross cube current database databases
     default delete desc describe detach dictionary distinct drop else end engine except exchange
     exists explain fetch fill final following for format from full function global grant granularity
@@ -33,7 +33,7 @@ const cased = new Map(types.map((name) => [name.toLowerCase(), name]))
 
 /** Suggests a keyword, or a type with its exact letter case. */
 export const keyword = (label: string, type: string) => ({
-  label: (type === 'type' && cased.get(label)) || label,
+  label: cased.get(label) ?? label,
   type,
   boost: -1,
 })

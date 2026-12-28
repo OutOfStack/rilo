@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ var (
 	errApplicationName  = errors.New("invalid application name")
 	errSearchPath       = errors.New("invalid search path")
 	errCAFile           = errors.New("ca_file requires an absolute path")
+	errInvalidCA        = errors.New("ca_file contains no valid PEM certificates")
 	errPassword         = errors.New("invalid password")
 	errPasswordRequired = errors.New("enter the password for this target or turn off Remember")
 	errDeletePassword   = errors.New("could not delete the saved password from the OS vault")
@@ -316,6 +319,18 @@ func (s Store) resolve(p Profile) (Target, error) {
 		}
 	}
 	return t, nil
+}
+
+// TLSConfig verifies the server, with ca_file if it is set.
+func (t Target) TLSConfig() (*tls.Config, error) {
+	config := &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12}
+	if t.CAFile != "" {
+		config.RootCAs = x509.NewCertPool()
+		if !config.RootCAs.AppendCertsFromPEM(t.CA) {
+			return nil, errInvalidCA
+		}
+	}
+	return config, nil
 }
 
 // SearchPath quotes each schema name for the PostgreSQL search_path parameter.

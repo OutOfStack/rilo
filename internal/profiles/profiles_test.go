@@ -162,8 +162,8 @@ func Test_Advanced_SQLite(t *testing.T) {
 func Test_Advanced_ClickHouse(t *testing.T) {
 	t.Parallel()
 	s := profiles.Store{Dir: t.TempDir()}
-	p := profiles.New()
-	p.Engine, p.Host, p.Username = profiles.ClickHouse, "localhost", "default"
+	p := profile()
+	p.Engine = profiles.ClickHouse
 	path, err := s.Advanced(p.ID, p.Engine)
 	if err != nil {
 		t.Fatal(err)

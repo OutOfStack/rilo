@@ -72,6 +72,15 @@ type Outcome struct {
 	Closed  bool
 }
 
+// Add appends r, or reports that the run has more results than Rilo shows.
+func (o *Outcome) Add(r Result) {
+	if len(o.Results) < MaxResults {
+		o.Results = append(o.Results, r)
+	} else {
+		o.Error = "Only the first 100 statement results are shown."
+	}
+}
+
 const (
 	// MaxResults bounds the statement results shown for one run.
 	MaxResults = 100

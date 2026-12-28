@@ -66,27 +66,22 @@ type session struct {
 }
 
 func (s *session) open(ctx context.Context, t profiles.Target) (engine.Info, error) {
-	// Assign only on success. A nil *Conn inside the interface would not equal nil.
+	var c engine.Conn
+	var info engine.Info
+	var err error
 	switch t.Engine {
 	case profiles.SQLite:
-		c, info, err := sqlite.Connect(ctx, t)
-		if err == nil {
-			s.conn = c
-		}
-		return info, err
+		c, info, err = sqlite.Connect(ctx, t)
 	case profiles.ClickHouse:
-		c, info, err := clickhouse.Connect(ctx, t)
-		if err == nil {
-			s.conn = c
-		}
-		return info, err
+		c, info, err = clickhouse.Connect(ctx, t)
 	default:
-		c, info, err := postgres.Connect(ctx, t)
-		if err == nil {
-			s.conn = c
-		}
-		return info, err
+		c, info, err = postgres.Connect(ctx, t)
 	}
+	// Assign only on success. A nil *Conn inside the interface would not equal nil.
+	if err == nil {
+		s.conn = c
+	}
+	return info, err
 }
 
 func (s *session) close(ctx context.Context) {
