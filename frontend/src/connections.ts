@@ -3,8 +3,11 @@ import { Events } from '@wailsio/runtime'
 import type { profiles, app } from './api'
 import { $, btn, input, icon, escape as h, modal, reason, show } from './ui'
 
+// ponytail: engine checks are fine for three engines. Before adding a fourth, replace them with one description per engine.
 export const isSQLite = (p?: profiles.Profile) => p?.Engine === 'sqlite'
-export const engineOf = (p: profiles.Profile) => (isSQLite(p) ? 'SQLite' : 'PostgreSQL')
+export const isClickHouse = (p?: profiles.Profile) => p?.Engine === 'clickhouse'
+export const engineOf = (p: profiles.Profile) =>
+  isSQLite(p) ? 'SQLite' : isClickHouse(p) ? 'ClickHouse' : 'PostgreSQL'
 // A SQLite database is a file path. Its name is the last part.
 export const databaseOf = (p: profiles.Profile) =>
   isSQLite(p) ? p.Database.split(/[\\/]/).pop()! : p.Database
@@ -33,7 +36,7 @@ export function connections(
   function badge(p: profiles.Profile) {
     const connected = live.has(p.ID)
     const label = engineOf(p) + (connected ? ', connected' : ', disconnected')
-    return `<span class="badge${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">${isSQLite(p) ? 'SL' : 'PG'}</span>`
+    return `<span class="badge${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">${isSQLite(p) ? 'SL' : isClickHouse(p) ? 'CH' : 'PG'}</span>`
   }
   function draw() {
     const current = profile(selected)
@@ -155,14 +158,14 @@ export function connections(
  <div class="row muted">${icon('db')}${
    saved
      ? engineOf(p)
-     : '<select id="kind" aria-label="Engine"><option value="">PostgreSQL</option><option value="sqlite">SQLite</option></select>'
+     : '<select id="kind" aria-label="Engine"><option value="">PostgreSQL</option><option value="sqlite">SQLite</option><option value="clickhouse">ClickHouse</option></select>'
  }<button type="button" class="push" id="advanced">Edit advanced file ↗</button></div>
  ${
    file
      ? `<div class="formFile"><label>Database file<input id="db" required value="${h(p.Database)}"></label>
  <button type="button" id="choose" class="outline">Choose file…</button></div>`
      : `<div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
- <label>Port<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
+ <label>${isClickHouse(p) ? 'HTTP port' : 'Port'}<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
  <label>Database<input id="db" required value="${h(p.Database)}"></label>
  <label>Username<input id="user" required value="${h(p.Username)}"></label>
  ${passwordField(p)}
@@ -208,7 +211,9 @@ export function connections(
         (file || now.TLS ? '' : 'TLS is off. Traffic is unencrypted. ') +
         (safe.checked
           ? 'Writes and imports are blocked.'
-          : 'Writes enabled. Statements outside a transaction commit automatically.')
+          : isClickHouse(p)
+            ? 'Writes enabled. ClickHouse cannot roll them back.'
+            : 'Writes enabled. Statements outside a transaction commit automatically.')
       feedback.textContent = ''
     }
     const form = document.querySelector('form')!
@@ -226,10 +231,18 @@ export function connections(
         const { Alias, Environment, Guard } = values()
         const fresh = await api.NewProfile()
         if (kind.value) fresh.Database = ''
+        if (kind.value === 'clickhouse')
+          Object.assign(fresh, { Port: 8443, Database: 'default', Username: 'default' })
         edit({ ...fresh, ID: p.ID, Engine: kind.value, Alias, Environment, Guard }, false)
         $('kind').focus()
       }
     }
+    if (isClickHouse(p))
+      input('tls').onchange = () => {
+        // Follow the usual ports. Keep any other one.
+        const [from, to] = input('tls').checked ? ['8123', '8443'] : ['8443', '8123']
+        if (input('port').value === from) input('port').value = to
+      }
     if (file)
       $('choose').onclick = async () => {
         const path = await api.ChooseDatabaseFile()

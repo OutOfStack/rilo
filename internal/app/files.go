@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/outofstack/rilo/internal/engine"
+	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -199,7 +200,7 @@ func safeCell(s string) string {
 // ChooseDatabaseFile asks for a SQLite file. A cancelled dialog returns an empty path.
 func (a *App) ChooseDatabaseFile() (string, error) { return a.dialogs.openDatabase() }
 
-// ImportCSV previews a local file and appends approved rows in one transaction.
+// ImportCSV previews a local file and appends approved rows. ClickHouse adds them in batches, other engines in one transaction.
 func (a *App) ImportCSV(token string, obj engine.Relation) (string, error) {
 	if _, err := a.importTarget(token); err != nil {
 		return "", err
@@ -232,6 +233,8 @@ func (a *App) importTarget(token string) (profiles.Target, error) {
 	return w.target, nil
 }
 
+func quoteName(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
+
 func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, approve func(string) bool) (string, error) {
 	connection, err := a.importTarget(token)
 	if err != nil {
@@ -249,23 +252,28 @@ func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, appro
 	if err != nil {
 		return "", fmt.Errorf("read header: %w", err)
 	}
+	quoted, note := quoteName, "Empty fields are empty strings. The entire import is one transaction."
+	if connection.Engine == profiles.ClickHouse {
+		quoted = clickhouse.Quote
+		note = "ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches."
+	}
 	fields := make([]string, len(names))
 	for i, name := range names {
 		if name == "" || strings.ContainsRune(name, 0) {
 			return "", errColumnName
 		}
-		fields[i] = pgx.Identifier{name}.Sanitize()
+		fields[i] = quoted(name)
 	}
 	first, err := reader.Read()
 	if err != nil {
 		return "", fmt.Errorf("read first data row: %w", err)
 	}
-	target := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
+	target := quoted(obj.Schema, obj.Name)
 	sample := strings.Join(first, " | ")
 	if len(sample) > 300 {
 		sample = sample[:300] + "…"
 	}
-	if !approve("Append to " + connection.Address() + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. Empty fields are empty strings. The entire import is one transaction.") {
+	if !approve("Append to " + connection.Address() + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. " + note) {
 		return "", nil
 	}
 	// Lease only after the dialogs. Engines bound their own work, because an import can take long.

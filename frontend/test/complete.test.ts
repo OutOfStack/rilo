@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
 import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
-import { relations } from '../src/complete.ts'
+import { ClickHouse, keyword } from '../src/clickhouse.ts'
+import { quote, relations } from '../src/complete.ts'
 
 const items = [
   { Schema: 'public', Name: 'items', Kind: 'r', Columns: ['id', 'name', 'Unit Price'] },
@@ -114,6 +115,32 @@ test('an open quote keeps the name quoted', () => {
   assert.equal(accept('SELECT * FROM billing.c|;', 'customers'), 'SELECT * FROM billing.customers;')
   assert.equal(inserts('SELECT "Unit Price"| FROM items'), null)
   assert.deepEqual(inserts('SELECT * FROM billing."i|"'), ['"customers"', '"items"'])
+})
+
+test('ClickHouse names keep their case and can stand in backticks', () => {
+  const list = [
+    { Schema: 'public', Name: 'Events', Kind: 'r', Columns: ['userId', 'a\\b', 'final'] },
+    { Schema: 'public', Name: 'events', Kind: 'r', Columns: ['id'] },
+  ]
+  const suggest = (text: string) => inserts(text, ClickHouse, list)
+  const columns = ['"a\\\\b"', '"final"', 'userId']
+  assert.deepEqual(suggest('SELECT * FROM e|'), ['Events', 'events', 'public'])
+  assert.deepEqual(suggest('SELECT x.| FROM Events x'), columns)
+  assert.deepEqual(suggest('SELECT x.| FROM events x'), ['id'])
+  assert.equal(suggest('SELECT x.| FROM EVENTS x'), null)
+  assert.deepEqual(suggest('SELECT `Events`.| FROM `public`.`Events`'), columns)
+  assert.deepEqual(suggest('SELECT `u|` FROM Events')!.slice(0, 2), ['`Events`', '`a\\\\b`'])
+  // These words follow a table and are not its alias.
+  for (const text of [
+    'FINAL',
+    'PREWHERE id',
+    'SAMPLE 0.1',
+    'GLOBAL JOIN public p ON 1',
+    'SETTINGS',
+  ])
+    assert.ok(!suggest(`SELECT i| FROM events ${text}`)!.includes(text.split(' ')[0].toLowerCase()))
+  assert.equal(quote('it\\"s', true), '"it\\\\""s"')
+  assert.equal(keyword('uint64', 'type').label, 'UInt64')
 })
 
 test('nothing is suggested in empty space, text or comments', () => {

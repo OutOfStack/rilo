@@ -43,8 +43,12 @@ var (
 	errInvalidSettings  = errors.New("check for unknown or invalid settings")
 )
 
-// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
-const SQLite = "sqlite"
+const (
+	// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
+	SQLite = "sqlite"
+	// ClickHouse is the Engine of a profile whose Port is the HTTP port of a ClickHouse server.
+	ClickHouse = "clickhouse"
+)
 
 // Profile holds connection settings that can be stored outside the credential vault.
 // An empty Engine is PostgreSQL.
@@ -133,7 +137,7 @@ func (p Profile) Validate() error {
 		return errEnvironment
 	}
 	switch p.Engine {
-	case "":
+	case "", ClickHouse:
 		return p.validateServer()
 	case SQLite:
 		if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
@@ -220,8 +224,10 @@ idle_timeout_minutes = 30
 
 const sqliteTemplate = "# Also limits the wait for a file that another program has locked.\n" + timeouts
 
-const template = timeouts + `# ca_file = "/path/to/your-ca.pem"
+const clickhouseTemplate = timeouts + `# ca_file = "/path/to/your-ca.pem"
+`
 
+const template = clickhouseTemplate + `
 [postgres]
 application_name = "Rilo"
 # search_path = ["public", "billing"]
@@ -249,8 +255,11 @@ func (s Store) Advanced(id, engine string) (string, error) {
 		return "", e
 	}
 	text := template
-	if engine == SQLite {
+	switch engine {
+	case SQLite:
 		text = sqliteTemplate
+	case ClickHouse:
+		text = clickhouseTemplate
 	}
 	_, e = f.WriteString(text)
 	if closeErr := f.Close(); e == nil {

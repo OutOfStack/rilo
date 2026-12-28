@@ -6,18 +6,35 @@ const COMMENT_MARK = /\/\*|\*\//g
 
 // Doubled quotes ('' and "") simply lex as two adjacent tokens, except in E strings.
 // E strings also handle backslash escapes and continuation across newlines.
-const TOKEN = new RegExp(
+const TOKEN = tokens(
+  String.raw`--[^\r\n]*`,
   [
-    String.raw`(?<skip>[ \t\r\n\f\v]+|--[^\r\n]*)`,
     String.raw`[eE]'[^'\\]*(?:(?:\\[\s\S]|''|'[ \t\f\v]*(?:--[^\r\n]*)?[\r\n](?:[ \t\r\n\f\v]|--[^\r\n]*[\r\n])*')[^'\\]*)*'(?!')`,
     String.raw`(?![eE]')(?:'[^']*'|"[^"]*")`,
-    String.raw`(?<tag>\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$)[\s\S]*?\k<tag>`,
-    String.raw`(?<open>[eE]?'|"|\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$)`,
-    String.raw`(?<word>[\w\x80-\uffff][\w$\x80-\uffff]*)`,
-    String.raw`[\s\S]`,
-  ].join('|'),
-  'y',
+  ],
+  String.raw`[eE]?'|"`,
 )
+// All three quotes of ClickHouse support backslash escapes.
+const CLICKHOUSE_TOKEN = tokens(
+  String.raw`(?:--|//|#[ !])[^\r\n]*`,
+  ["'", '"', '`'].map((q) => String.raw`${q}[^${q}\\]*(?:\\[\s\S][^${q}\\]*)*${q}`),
+  String.raw`['"\x60]`,
+)
+
+function tokens(comment: string, quoted: string[], open: string) {
+  const tag = String.raw`\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$`
+  return new RegExp(
+    [
+      String.raw`(?<skip>[ \t\r\n\f\v]+|${comment})`,
+      ...quoted,
+      String.raw`(?<tag>${tag})[\s\S]*?\k<tag>`,
+      `(?<open>${open}|${tag})`,
+      String.raw`(?<word>[\w\x80-\uffff][\w$\x80-\uffff]*)`,
+      String.raw`[\s\S]`,
+    ].join('|'),
+    'y',
+  )
+}
 
 interface Statement {
   from: number
@@ -26,7 +43,8 @@ interface Statement {
   closed: boolean // False for unterminated quotes, comments, parentheses and bodies.
 }
 
-function* scan(sql: string): Generator<Statement> {
+function* scan(sql: string, clickhouse: boolean): Generator<Statement> {
+  const pattern = clickhouse ? CLICKHOUSE_TOKEN : TOKEN
   let pos = 0
   let start = -1
   let end = -1
@@ -57,8 +75,8 @@ function* scan(sql: string): Generator<Statement> {
       continue
     }
 
-    TOKEN.lastIndex = pos
-    const match = TOKEN.exec(sql)!
+    pattern.lastIndex = pos
+    const match = pattern.exec(sql)!
     const token = match[0]
     const { skip, open, word } = match.groups!
     const tokenStart = pos
@@ -100,13 +118,20 @@ function* scan(sql: string): Generator<Statement> {
   else yield { from: start, to: end, end: pos, closed: true }
 }
 
-export function scope(sql: string, from: number, to: number): { from: number; to: number } | null {
+export function scope(
+  sql: string,
+  from: number,
+  to: number,
+  clickhouse = false,
+): { from: number; to: number } | null {
   if (from !== to) return sql.slice(from, to).trim() ? { from, to } : null
-  for (const s of scan(sql)) {
+  for (const s of scan(sql, clickhouse)) {
     if (from > s.end) continue
     // A caret squeezed between two statements (a;|b) belongs to neither.
-    const touchesNext =
-      from === s.end && !/^(?:$|[ \t\r\n\f\v;]|--|\/\*)/.test(sql.slice(from, from + 2))
+    const apart = clickhouse
+      ? /^(?:$|[ \t\r\n\f\v;]|--|\/[*/]|#[ !])/
+      : /^(?:$|[ \t\r\n\f\v;]|--|\/\*)/
+    const touchesNext = from === s.end && !apart.test(sql.slice(from, from + 2))
     // A caret before the start is in the gap between statements.
     return s.closed && from >= s.from && !touchesNext ? { from: s.from, to: s.to } : null
   }
@@ -114,4 +139,5 @@ export function scope(sql: string, from: number, to: number): { from: number; to
 }
 
 /** Every statement in order. Unfinished text is kept last, so the database can report it. */
-export const split = (sql: string) => Array.from(scan(sql), (s) => sql.slice(s.from, s.to))
+export const split = (sql: string, clickhouse = false) =>
+  Array.from(scan(sql, clickhouse), (s) => sql.slice(s.from, s.to))

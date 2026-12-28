@@ -3,7 +3,9 @@ import { escape as h } from './ui'
 
 export function table(r: engine.Result) {
   const numeric = r.Columns!.map((c) =>
-    /^((big|small|tiny)?int(eger|\d)?|numeric|decimal|real|double|float\d?|oid)\b/.test(c.Type),
+    /^((big|small|tiny)?int(eger|\d)?|numeric|decimal|real|double|float\d?|oid|((Nullable|LowCardinality)\()*(U?Int|B?Float|Decimal)\d*)\b/.test(
+      c.Type,
+    ),
   )
   const headers = r
     .Columns!.map(

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/outofstack/rilo/internal/engine"
+	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/engine/postgres"
 	"github.com/outofstack/rilo/internal/engine/sqlite"
 	"github.com/outofstack/rilo/internal/profiles"
@@ -66,18 +67,26 @@ type session struct {
 
 func (s *session) open(ctx context.Context, t profiles.Target) (engine.Info, error) {
 	// Assign only on success. A nil *Conn inside the interface would not equal nil.
-	if t.Engine == profiles.SQLite {
+	switch t.Engine {
+	case profiles.SQLite:
 		c, info, err := sqlite.Connect(ctx, t)
 		if err == nil {
 			s.conn = c
 		}
 		return info, err
+	case profiles.ClickHouse:
+		c, info, err := clickhouse.Connect(ctx, t)
+		if err == nil {
+			s.conn = c
+		}
+		return info, err
+	default:
+		c, info, err := postgres.Connect(ctx, t)
+		if err == nil {
+			s.conn = c
+		}
+		return info, err
 	}
-	c, info, err := postgres.Connect(ctx, t)
-	if err == nil {
-		s.conn = c
-	}
-	return info, err
 }
 
 func (s *session) close(ctx context.Context) {
