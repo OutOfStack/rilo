@@ -2,19 +2,20 @@
 
 Rilo is a compact desktop database client for Windows and macOS. Browse a schema, write SQL, and inspect results in one window. The active database, optional environment label, and read-only status stay visible while you work.
 
-Rilo works with **PostgreSQL** and **ClickHouse** servers and **SQLite** files.
+Rilo works with **PostgreSQL**, **ClickHouse** and **MongoDB** servers and **SQLite** files.
 
 | Database | Supported | Tested with |
 | --- | --- | --- |
 | PostgreSQL | 15 or newer | 18 |
 | ClickHouse | 25.3 or newer | 25.3, 26.8 |
+| MongoDB | 7.0 or newer | 7.0, 9.0, a free Atlas cluster with 8.0 |
 | SQLite | SQLite 3 files | The SQLite version built into Rilo |
 
 Older servers may work but are not tested.
 
 [Usage guide](skills/rilo/SKILL.md) · [Build from source](CONTRIBUTING.md#build-and-run)
 
-![Rilo showing tables and views together in the public schema, a five-line inventory query, and its ten matching rows](docs/images/workspace.png)
+![Rilo in its light and dark themes, split diagonally, with the tables and views of the public schema, a five-line inventory query, and its ten matching rows](docs/images/workspace.png)
 
 ## Install on Windows
 
@@ -28,17 +29,17 @@ For macOS, [build from source](CONTRIBUTING.md#build-and-run).
 
 Click **L1–5** beside **Results** in the example above to select the five lines that produced the grid. If you’ve edited the query since running it, **Earlier SQL** shows the original text and leaves your edits intact.
 
-Drag the divider above **Results** to resize the grid, or focus it and use the up and down arrow keys. Double-click it to restore the default split.
+Drag the divider above **Results** to resize the grid, or focus it and use the up and down arrow keys. Double-click it to restore the default split. The arrow at the end of the **Results** bar hides the grid and brings it back. It also comes back when a run fails.
 
 - **Type less.** The editor suggests keywords, schemas, tables, views, and columns as you type.
 - **Run just the selection.** Highlight SQL and press `Ctrl+Enter` on Windows or `⌘ Return` on macOS. With nothing selected, Rilo marks and runs the statement at the cursor. The arrow beside **Run** previews the whole script.
 - **Find an object.** Press `Ctrl+P` or `⌘ P` to search by name. Tables, views (**V**), and materialized views (**MV**) appear together under each schema. Double-click to preview up to 50 rows.
-- **Inspect or change data.** Open **…** on a table to see columns, constraints, and indexes, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your role on PostgreSQL and the running queries on ClickHouse.
+- **Inspect or change data.** Open **…** on a table to see columns, constraints, and indexes, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your role on PostgreSQL and the running queries on ClickHouse and MongoDB.
 - **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. Export includes only loaded rows.
 
 ## Connections
 
-Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. **PG** marks PostgreSQL, **CH** ClickHouse, and **SL** SQLite. A filled badge is connected and an outlined one is not.
+Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, and **SL** SQLite. A filled badge is connected and an outlined one is not.
 
 Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
 
@@ -46,15 +47,23 @@ Rilo follows the light or dark theme of your system. Choose one yourself under *
 
 By default, Rilo disconnects a database after 30 minutes without database activity. Set `idle_timeout_minutes` in **Edit advanced file** to change this or use `0` to disable it. In **Settings**, you can also turn on **Disconnect the previous database when connecting to another**. Existing connections stay open while queries or transactions are in progress.
 
-For PostgreSQL and ClickHouse, enter the host, port, database, and username. ClickHouse uses its HTTP port, usually 8443 with TLS or 8123 without. For SQLite, choose an existing database file. It needs no password. Encrypted files are not supported. **Alias** and **Environment** are optional. A blank alias follows the connection details, for example `Test · inventory @ db.example.com` or `inventory @ db.example.com`. Use **Test connection** before **Save & connect**.
+For PostgreSQL, ClickHouse, and MongoDB, enter the host, port, database, and username. ClickHouse uses its HTTP port, usually 8443 with TLS or 8123 without. A MongoDB server without access control needs no username. For SQLite, choose an existing database file. It needs no password. Encrypted files are not supported. **Alias** and **Environment** are optional. A blank alias follows the connection details, for example `Test · inventory @ db.example.com` or `inventory @ db.example.com`. Use **Test connection** before **Save & connect**.
 
 **Use TLS** is on by default to encrypt traffic and verify the server. You can turn it off for any host or environment. This leaves traffic unencrypted. Changing TLS requires re-entering any remembered password.
 
 **Read-only mode** is on by default. Choosing **Prod** turns it on again, and you can turn it off for any connection. It blocks writes and imports. Use a restricted database role to enforce permissions.
 
-Saved passwords go in the operating system’s credential vault. **Edit advanced file** opens a per-connection TOML file for timeouts, custom certificates for servers, and PostgreSQL search paths.
+Saved passwords go in the operating system’s credential vault. **Edit advanced file** opens a per-connection TOML file for timeouts, custom certificates for servers, PostgreSQL search paths, and the MongoDB authentication database and replica set.
 
 ClickHouse has no transactions in Rilo. Every statement is final, and a CSV import that fails can leave the rows of earlier batches.
+
+## MongoDB
+
+Write database commands instead of SQL, for example `{ find: "items", filter: { size: { $gt: 5 } } }`. Shell methods such as `db.items.find()` do not work. Keys can go without quotes, and results are documents in Extended JSON. The editor suggests commands, operators, collections, and fields. Field names come from a sample of 20 documents per collection. Only the names leave the server.
+
+Every write is final. Exports are JSON Lines only, and importing CSV is not available.
+
+For MongoDB Atlas, enter the host name from its connection string and set `srv = true` in **Edit advanced file**. On a free cluster, **Activity** shows only your own operations.
 
 ## SQL autosave
 
@@ -65,6 +74,10 @@ Choose **Settings → Choose folder…** to change where drafts are saved. Open 
 ## Help that works offline
 
 **Show usage guide** reveals the [Markdown guide](skills/rilo/SKILL.md) bundled with Rilo. Read it yourself or share it with an assistant. It contains no credentials, queries, or results and grants no database access.
+
+## Updates
+
+**About** shows the version of Rilo. **Check for updates** there asks GitHub for the latest release and offers its download page if it is newer. Rilo checks only when you click it and never downloads or installs anything itself. Your connections and settings stay when you run a newer installer.
 
 ## License
 

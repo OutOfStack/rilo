@@ -438,6 +438,9 @@ article {
       var(--results-height, 60fr)
     );
 }
+article:has(#grid[hidden]) {
+  grid-template-rows: 34px 40px minmax(0, 1fr) 35px;
+}
 #tabBar {
   display: flex;
   align-items: center;
@@ -614,6 +617,9 @@ article {
 }
 #exportData {
   padding: 4px 9px;
+}
+#toggleResults {
+  padding: 4px;
 }
 #limit {
   width: 68px;
@@ -814,7 +820,8 @@ dialog::backdrop {
 #toggle {
   margin-left: 3px;
 }
-#guide {
+#guide,
+#about {
   padding: 3px 4px;
   color: var(--sub);
   font-size: 12px;
@@ -883,6 +890,11 @@ button svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+}
+#grid td.document {
+  max-width: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .grid .null {
   color: var(--sub);

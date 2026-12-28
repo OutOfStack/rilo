@@ -1,8 +1,8 @@
 import * as api from './api'
 import type { app, engine } from './api'
-import type { SQLDialect } from '@codemirror/lang-sql'
-import { kindOf, quote, relations } from './complete'
+import { kindOf } from './complete'
 import type { Source } from './complete'
+import type { Engine } from './engines'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 
 const filter = input('filter'),
@@ -22,23 +22,22 @@ export function reload(connection: app.Connection) {
 
 /** Suggests the live connection's tables at the cursor, once its object list has loaded. */
 export const suggest =
-  (live: () => app.Connection | undefined, dialect: SQLDialect): Source =>
+  (live: () => app.Connection | undefined, engine: Engine): Source =>
   async (context) => {
     const connection = live()
     const items = connection && (await catalogs.get(connection)?.catch(() => null))
-    return items ? relations(items, connection.Info.Schema, dialect)(context) : null
+    return items ? engine.suggest(items, connection.Info.Schema)(context) : null
   }
 
 export function catalog(
   connection: app.Connection | undefined,
   guard: boolean,
-  clickhouse: boolean,
+  { qualified, preview: previewOf, drafts, generate }: Engine,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
   actions.hidePopover()
   const token = connection?.Token || ''
-  const qualified = (o: engine.Relation) =>
-    quote(o.Schema, clickhouse) + '.' + quote(o.Name, clickhouse)
+  $('generate').textContent = generate + '…'
   let items: engine.Relation[] = []
   const expanded = new Set([connection?.Info.Schema || ''])
   let selected: engine.Relation | undefined
@@ -119,7 +118,7 @@ export function catalog(
   }
   function preview(o: engine.Relation) {
     actions.hidePopover()
-    newTab('SELECT * FROM ' + qualified(o) + ' LIMIT 50;', o.Name, true)
+    newTab(previewOf(o), o.Name, true)
   }
   filter.oninput = draw
   filter.onkeydown = (e) => {
@@ -202,23 +201,10 @@ export function catalog(
     }
   }
   $('generate').onclick = async () => {
-    const { o, name, d } = await inspect()
-    const queries = new Map([['SELECT', 'SELECT * FROM ' + name + ' LIMIT 50;']])
-    if (d.DDL) queries.set('DDL', d.DDL)
-    if (['r', 'p'].includes(o.Kind) && d.Names?.length) {
-      queries.set(
-        'INSERT',
-        `INSERT INTO ${name} (${d.Names.join(', ')})\nVALUES (${d.Names.map((_, i) => '$' + (i + 1)).join(', ')});`,
-      )
-      // In SQLite, false can be the name of a column.
-      queries.set(
-        'UPDATE',
-        `${clickhouse ? `ALTER TABLE ${name}\nUPDATE` : `UPDATE ${name}\nSET`} ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE 1 = 0;`,
-      )
-      queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE 1 = 0;')
-    }
+    const { o, d } = await inspect()
+    const queries = drafts(o, d)
     show(
-      'Generate SQL',
+      generate,
       '<p>Open a draft in a new tab. Replace parameters and review predicates before running.</p><div class="list">' +
         Array.from(queries.keys(), (q) => '<button class="outline">' + q + '</button>').join('') +
         '</div>',

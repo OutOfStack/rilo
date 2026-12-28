@@ -16,9 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/outofstack/rilo/internal/engine"
-	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -30,7 +28,7 @@ var (
 	errTableRequired    = errors.New("select a writable table")
 	errColumnName       = errors.New("invalid column name")
 	errClipboard        = errors.New("clipboard unavailable")
-	errGuideMissing     = errors.New("usage guide missing")
+	errFileMissing      = errors.New("file missing")
 )
 
 // EditAdvanced opens the profile’s TOML settings in a system editor.
@@ -52,6 +50,11 @@ func (a *App) Copy(text string) error {
 
 // ShowGuide reveals the bundled usage guide in the system file manager.
 func (a *App) ShowGuide() error {
+	return revealBundled("skills", "rilo", "SKILL.md")
+}
+
+// revealBundled shows a file of the package in the system file manager.
+func revealBundled(name ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -60,9 +63,9 @@ func (a *App) ShowGuide() error {
 	if runtime.GOOS == "darwin" && filepath.Base(base) == "MacOS" {
 		base = filepath.Join(base, "..", "Resources")
 	}
-	path := filepath.Join(base, "skills", "rilo", "SKILL.md")
+	path := filepath.Join(append([]string{base}, name...)...)
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("%w at %s. Run make build to package it", errGuideMissing, path)
+		return fmt.Errorf("%w at %s. Run make build to package it", errFileMissing, path)
 	}
 	return openFile(path, true)
 }
@@ -141,6 +144,19 @@ func exportJSONL(w io.Writer, r engine.Result) error {
 		seen[c.Name] = true
 	}
 	enc := jsontext.NewEncoder(w)
+	if r.Documents {
+		for _, row := range r.Rows {
+			// A document can repeat a name.
+			line := jsontext.Value(*row[0])
+			if err := line.Compact(); err != nil {
+				return err
+			}
+			if _, err := w.Write(append(line, '\n')); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for _, row := range r.Rows {
 		item := make(map[string]*string, len(row))
 		for i, v := range row {
@@ -233,8 +249,6 @@ func (a *App) importTarget(token string) (profiles.Target, error) {
 	return w.target, nil
 }
 
-func quoteName(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
-
 func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, approve func(string) bool) (string, error) {
 	connection, err := a.importTarget(token)
 	if err != nil {
@@ -252,28 +266,24 @@ func (a *App) importCSV(token string, file io.Reader, obj engine.Relation, appro
 	if err != nil {
 		return "", fmt.Errorf("read header: %w", err)
 	}
-	quoted, note := quoteName, "Empty fields are empty strings. The entire import is one transaction."
-	if connection.Engine == profiles.ClickHouse {
-		quoted = clickhouse.Quote
-		note = "ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches."
-	}
+	d := drivers[connection.Engine]
 	fields := make([]string, len(names))
 	for i, name := range names {
 		if name == "" || strings.ContainsRune(name, 0) {
 			return "", errColumnName
 		}
-		fields[i] = quoted(name)
+		fields[i] = d.quote(name)
 	}
 	first, err := reader.Read()
 	if err != nil {
 		return "", fmt.Errorf("read first data row: %w", err)
 	}
-	target := quoted(obj.Schema, obj.Name)
+	target := d.quote(obj.Schema, obj.Name)
 	sample := strings.Join(first, " | ")
 	if len(sample) > 300 {
 		sample = sample[:300] + "…"
 	}
-	if !approve("Append to " + connection.Address() + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. " + note) {
+	if !approve("Append to " + connection.Address() + " / " + target + "?\nColumns: " + strings.Join(fields, ", ") + "\nFirst row: " + sample + "\nAll values are text. " + d.importNote) {
 		return "", nil
 	}
 	// Lease only after the dialogs. Engines bound their own work, because an import can take long.

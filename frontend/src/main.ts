@@ -1,25 +1,17 @@
 import { basicSetup } from 'codemirror'
-import { HighlightStyle, language, syntaxHighlighting } from '@codemirror/language'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
-import { EditorState, Prec } from '@codemirror/state'
+import { EditorState, Facet, Prec } from '@codemirror/state'
 import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
 import * as api from './api'
 import type { engine } from './api'
-import { $, btn, input, icon, escape as h, modal, show } from './ui'
-import { scope, split } from './scope'
+import { $, btn, input, icon, escape as h, modal, reason, show, showResults } from './ui'
+import { scanSQL, scope } from './scope'
+import type { Scan } from './scope'
 import { changed, discard, settings } from './drafts'
-import {
-  connections,
-  databaseOf,
-  engineOf,
-  isClickHouse,
-  isSQLite,
-  shortName,
-  targetOf,
-} from './connections'
+import { connections, databaseOf, shortName, targetOf } from './connections'
 import { catalog, reload, suggest } from './catalog'
-import { ClickHouse, keyword } from './clickhouse'
+import { engineOf } from './engines'
 import { table } from './results'
 
 interface Tab {
@@ -44,14 +36,14 @@ const sets = $('sets') as HTMLSelectElement
 const editor = new EditorView({ parent: $('editor') })
 
 // States are immutable. The decorations and toolbar share one scan of the document.
+const scanner = Facet.define<Scan, Scan>({ combine: ([scan = scanSQL]) => scan })
 const ranges = new WeakMap<EditorState, ReturnType<typeof scope>>()
 function range(s: EditorState) {
   if (s.selection.ranges.length !== 1) return null
   let r = ranges.get(s)
   if (r === undefined) {
     const { from, to } = s.selection.main
-    const clickhouse = s.facet(language) === ClickHouse.language
-    ranges.set(s, (r = scope(s.doc.toString(), from, to, clickhouse)))
+    ranges.set(s, (r = scope(s.doc.toString(), from, to, s.facet(scanner))))
   }
   return r
 }
@@ -102,15 +94,14 @@ function createTab(
   title = '',
   id = Date.now() + '-' + crypto.getRandomValues(new Uint32Array(1))[0],
 ): Tab {
-  const p = db.profile(profileID)
-  const dialect = isSQLite(p) ? SQLite : isClickHouse(p) ? ClickHouse : PostgreSQL
+  const engine = engineOf(db.profile(profileID))
   const state = EditorState.create({
     doc,
     extensions: [
       extensions,
-      sql({ dialect, keywordCompletion: dialect === ClickHouse ? keyword : undefined }),
-      dialect.language.data.of({ autocomplete: suggest(() => db.live.get(profileID), dialect) }),
-      profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
+      scanner.of(engine.scan),
+      engine.editor(suggest(() => db.live.get(profileID), engine)),
+      profileID ? placeholder(`Write ${engine.text} here…`) : EditorState.readOnly.of(true),
     ],
   })
   return { id, profileID, title: title || (profileID ? 'Query ' + ++serial : ''), state, index: 0 }
@@ -291,7 +282,7 @@ function renderResults() {
   $('count').textContent =
     (running ? 'Running…  ' : '') +
     (out
-      ? (r?.Columns!.length ? r.Rows!.length + ' rows · ' : '') +
+      ? (r?.Columns!.length ? r.Rows!.length + (r!.Documents ? ' documents · ' : ' rows · ') : '') +
         out.Elapsed +
         ' ms' +
         (r?.Truncated ? ' · Preview limited' : '')
@@ -344,14 +335,13 @@ async function execute(text: string, label: string, from?: number) {
   renderResults()
   const p = db.profile(tab.profileID)
   const connection = db.live.get(tab.profileID)!
-  // PostgreSQL guards one statement at a time. ClickHouse accepts only one. SQLite separates them itself.
-  const clickhouse = isClickHouse(p)
-  const statements = clickhouse || (p?.Guard && !isSQLite(p)) ? split(text, clickhouse) : [text]
+  const statements = engineOf(p).statements(text, !!p?.Guard)
   try {
     tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
     tab.index = 0
+    if (tab.out.Error) showResults(true)
     tab.source = { doc, sql: text, from, label }
-    tab.altered ||= /\b(create|alter|drop|rename|attach|detach)\b/i.test(text)
+    tab.altered ||= engineOf(p).alters.test(text)
     // The object list has its own session, which sees a change only once it is committed.
     if (tab.altered && tab.out.Tx === 'I') {
       tab.altered = false
@@ -389,15 +379,21 @@ $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
 $('exportData').onclick = () => {
   const result = current.out!.Results![current.index]
+  const documents = result.Documents
   show(
     'Export loaded rows',
     '<p>' +
       result.Rows!.length +
-      ' rows' +
+      (documents ? ' documents' : ' rows') +
       (result.Truncated ? ' from a limited preview' : '') +
-      '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.</p><div class="row"><button id="csv" class="outline push">CSV</button><button id="jsonl" class="primary">JSON Lines</button></div>',
+      (documents
+        ? '. JSON Lines writes each document as Extended JSON on its own line.'
+        : '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.') +
+      '</p><div class="row">' +
+      (documents ? '' : '<button id="csv" class="outline push">CSV</button>') +
+      `<button id="jsonl" class="primary${documents ? ' push' : ''}">JSON Lines</button></div>`,
   )
-  for (const fmt of ['csv', 'jsonl'])
+  for (const fmt of documents ? ['jsonl'] : ['csv', 'jsonl'])
     $(fmt).onclick = async () => {
       modal.close()
       await api.Export(result, fmt)
@@ -414,9 +410,7 @@ async function activity(button: HTMLButtonElement) {
     '<div class="wideTable">' +
       table(out.Results![0]) +
       '</div><div class="row"><p>' +
-      (isClickHouse(db.profile(current.profileID))
-        ? 'Queries running on this server.'
-        : 'Current client sessions visible to your role. Rilo uses a separate session for metadata.') +
+      engineOf(db.profile(current.profileID)).activity +
       '</p><button id="reload" class="outline push">Refresh</button></div>',
   )
   const reload = btn('reload')
@@ -425,6 +419,33 @@ async function activity(button: HTMLButtonElement) {
 }
 $('activity').onclick = () => activity(btn('activity'))
 $('guide').onclick = () => api.ShowGuide()
+$('about').onclick = async () => {
+  const version = await api.Version()
+  show(
+    'About Rilo',
+    '<p>' +
+      (version ? 'Version ' + h(version) : 'Development build') +
+      ' · MIT License</p><div class="row"><button id="checkUpdate" class="outline">Check for updates</button><button id="download" class="primary" hidden>Open download page</button><span id="updateState" class="muted" role="status"></span></div><div class="row"><button id="repository" class="outline">Open GitHub page</button><button id="licenses" class="outline">Show licenses</button></div>',
+  )
+  const check = btn('checkUpdate'),
+    state = $('updateState'),
+    download = btn('download')
+  check.onclick = async () => {
+    check.disabled = true
+    state.textContent = 'Checking…'
+    try {
+      const latest = await api.CheckUpdate()
+      download.hidden = !latest
+      state.textContent = latest ? 'Rilo ' + latest + ' is available.' : 'Rilo is up to date.'
+    } catch (err) {
+      state.textContent = reason(err)
+    }
+    check.disabled = false
+  }
+  download.onclick = () => api.OpenDownload()
+  $('repository').onclick = () => api.OpenRepository()
+  $('licenses').onclick = () => api.ShowLicenses()
+}
 window.addEventListener(
   'keydown',
   (e) => {
@@ -439,17 +460,7 @@ window.addEventListener(
 function focusProfile(id: string) {
   const tab = recent.get(id) || tabs.find((t) => t.profileID === id)
   if (tab) activate(tab)
-  else
-    newTab(
-      isSQLite(db.profile(id))
-        ? 'SELECT sqlite_version();'
-        : isClickHouse(db.profile(id))
-          ? 'SELECT version(), currentUser(), currentDatabase();'
-          : 'SELECT current_database(), current_user;',
-      '',
-      false,
-      id,
-    )
+  else newTab(engineOf(db.profile(id)).starter, '', false, id)
 }
 
 function profileChanged(id: string, retargeted = false) {
@@ -470,18 +481,19 @@ function selectDatabase() {
   const id = current.profileID
   const c = db.live.get(id)
   const p = db.profile(id)
+  const engine = engineOf(p)
   const next = c?.Token || ''
   if (token !== next || !current.profileID) {
     token = next
-    catalog(c, p?.Guard ?? true, isClickHouse(p), (sql, title, run) => {
+    catalog(c, p?.Guard ?? true, engine, (sql, title, run) => {
       if (token === next) newTab(sql, title, run)
     })
   }
   db.select(id)
   target = !p
     ? ''
-    : p.Alias && !isSQLite(p)
-      ? p.Username + ' @ ' + p.Alias + ' / ' + p.Database
+    : p.Alias && !engine.file
+      ? (p.Username && p.Username + ' @ ') + p.Alias + ' / ' + p.Database
       : targetOf(p)
   $('alias').textContent = p ? shortName(p) : 'Connect'
   $('database').hidden = !p?.Alias
@@ -489,13 +501,13 @@ function selectDatabase() {
   $('environment').textContent = p?.Environment.toUpperCase() || ''
   $('environment').className = 'tag ' + (p?.Environment.toLowerCase() || '')
   $('environment').hidden = !p?.Environment
-  btn('activity').disabled = !c || isSQLite(p)
+  btn('activity').disabled = !c || !engine.activity
   btn('reconnect').hidden = !p || !!c
   $('guard').innerHTML = !c ? '' : p?.Guard ? icon('lock') + 'Read-only' : 'Writes enabled'
   $('status').textContent =
     c && p
-      ? `${engineOf(p)} ${c.Info.Version} · ` +
-        (isSQLite(p)
+      ? `${engine.name} ${c.Info.Version} · ` +
+        (engine.file
           ? p.Database
           : p.Host + ':' + p.Port + (p.TLS ? ' · TLS verified' : ' · Unencrypted'))
       : 'Disconnected'

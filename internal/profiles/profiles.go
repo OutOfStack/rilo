@@ -51,6 +51,8 @@ const (
 	SQLite = "sqlite"
 	// ClickHouse is the Engine of a profile whose Port is the HTTP port of a ClickHouse server.
 	ClickHouse = "clickhouse"
+	// MongoDB is the Engine of a profile for a MongoDB server. Its Username can be empty.
+	MongoDB = "mongodb"
 )
 
 // Profile holds connection settings that can be stored outside the credential vault.
@@ -79,6 +81,11 @@ type Options struct {
 		Application string   `toml:"application_name"`
 		SearchPath  []string `toml:"search_path"`
 	} `toml:"postgres"`
+	MongoDB struct {
+		AuthSource string `toml:"auth_source"`
+		ReplicaSet string `toml:"replica_set"`
+		SRV        bool   `toml:"srv"`
+	} `toml:"mongodb"`
 }
 
 // Target is a resolved connection, including secrets. Keep it in the Go backend.
@@ -117,7 +124,7 @@ func (p Profile) name() string {
 		return alias
 	}
 	name := p.Database + " @ " + p.Host
-	if p.Engine == SQLite {
+	if engines[p.Engine].file {
 		name = filepath.Base(p.Database)
 	}
 	if p.Environment != "" {
@@ -139,21 +146,25 @@ func (p Profile) Validate() error {
 	default:
 		return errEnvironment
 	}
-	switch p.Engine {
-	case "", ClickHouse:
-		return p.validateServer()
-	case SQLite:
-		if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
-			return errDatabaseFile
-		}
-		return nil
-	default:
+	e, ok := engines[p.Engine]
+	if !ok {
 		return errEngine
 	}
+	if !e.file {
+		return p.validateServer(e.anonymous)
+	}
+	if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
+		return errDatabaseFile
+	}
+	return nil
 }
 
-func (p Profile) validateServer() error {
-	for _, v := range []string{p.Host, p.Database, p.Username} {
+func (p Profile) validateServer(anonymous bool) error {
+	required := []string{p.Host, p.Database}
+	if p.Username != "" || !anonymous {
+		required = append(required, p.Username)
+	}
+	for _, v := range required {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\n\r") {
 			return errRequiredFields
 		}
@@ -166,10 +177,14 @@ func (p Profile) validateServer() error {
 
 // Address names the target for messages.
 func (p Profile) Address() string {
-	if p.Engine == SQLite {
+	if engines[p.Engine].file {
 		return p.Database
 	}
-	return fmt.Sprintf("%s @ %s:%d / %s", p.Username, p.Host, p.Port, p.Database)
+	address := fmt.Sprintf("%s:%d / %s", p.Host, p.Port, p.Database)
+	if p.Username != "" {
+		address = p.Username + " @ " + address
+	}
+	return address
 }
 
 // Store persists profiles under Dir and keeps remembered passwords in the OS vault.
@@ -236,6 +251,28 @@ application_name = "Rilo"
 # search_path = ["public", "billing"]
 `
 
+const mongodbSection = `
+[mongodb]
+# The database that stores the user.
+auth_source = "admin"
+# Set this to follow the primary of a replica set. Rilo then connects to the members by their own addresses.
+# replica_set = "rs0"
+# Set this for a host with SRV records, such as MongoDB Atlas. The port is then ignored.
+# srv = true
+`
+
+// engines holds what a profile needs to know about each value of Engine.
+var engines = map[string]struct {
+	template  string // The advanced file, which also holds the defaults.
+	file      bool   // Database is the path of a local file.
+	anonymous bool   // The server may have no access control, so Username can be empty.
+}{
+	"":         {template: template},
+	SQLite:     {template: sqliteTemplate, file: true},
+	ClickHouse: {template: clickhouseTemplate},
+	MongoDB:    {template: clickhouseTemplate + mongodbSection, anonymous: true},
+}
+
 // Advanced creates the engine's TOML template on first use and returns its path.
 func (s Store) Advanced(id, engine string) (string, error) {
 	if !validID(id) {
@@ -257,14 +294,7 @@ func (s Store) Advanced(id, engine string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	text := template
-	switch engine {
-	case SQLite:
-		text = sqliteTemplate
-	case ClickHouse:
-		text = clickhouseTemplate
-	}
-	_, e = f.WriteString(text)
+	_, e = f.WriteString(engines[engine].template)
 	if closeErr := f.Close(); e == nil {
 		e = closeErr
 	}
@@ -276,8 +306,7 @@ func (s Store) resolve(p Profile) (Target, error) {
 	if err := p.Validate(); err != nil {
 		return t, err
 	}
-	// The template holds the defaults.
-	if err := toml.Unmarshal([]byte(template), &t.Options); err != nil {
+	if err := toml.Unmarshal([]byte(engines[p.Engine].template), &t.Options); err != nil {
 		return t, err
 	}
 	path := filepath.Join(s.Dir, p.ID+".toml")
@@ -298,7 +327,7 @@ func (s Store) resolve(p Profile) (Target, error) {
 	if t.ConnectSeconds < 1 || t.ConnectSeconds > 60 || t.QuerySeconds < 1 || t.QuerySeconds > 3600 {
 		return t, errTimeoutRange
 	}
-	if p.Engine == SQLite {
+	if engines[p.Engine].file {
 		return t, nil // The remaining settings are for servers.
 	}
 	if strings.ContainsRune(t.Postgres.Application, 0) {

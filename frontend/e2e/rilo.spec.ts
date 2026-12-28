@@ -1,6 +1,8 @@
 // Every test ID matches a case in .agents/skills/ui-tests/SKILL.md.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Locator, Page } from '@playwright/test'
@@ -29,6 +31,22 @@ const button = (scope: Page | Locator, name: string | RegExp) =>
 async function value(page: Page, sql: string) {
   await run(page, sql)
   return (await rows(page))[0][0]
+}
+
+/** Runs the text as a script. */
+async function script(page: Page, text: string) {
+  await write(page, text)
+  await page.locator('#script').click()
+  await button(dialog(page), 'Run script').click()
+  await expect(page.locator('#count')).toHaveText(/\d+ ms/)
+}
+
+/** Saves the open connection form and waits for the connection. */
+async function save(page: Page, engine: string, readOnly: boolean) {
+  await dialog(page).getByLabel('Read-only mode').setChecked(readOnly)
+  await button(dialog(page), 'Save & connect').click()
+  await expect(dialog(page)).toBeHidden()
+  await expect(page.locator('#status')).toContainText(engine)
 }
 
 async function disconnect(page: Page) {
@@ -507,12 +525,8 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     return dialog(page)
   }
   async function open(page: Page, file: string, readOnly = false) {
-    const editor = await form(page)
-    await editor.getByLabel('Database file').fill(file)
-    await editor.getByLabel('Read-only mode').setChecked(readOnly)
-    await button(editor, 'Save & connect').click()
-    await expect(dialog(page)).toBeHidden()
-    await expect(page.locator('#status')).toContainText('SQLite')
+    await (await form(page)).getByLabel('Database file').fill(file)
+    await save(page, 'SQLite', readOnly)
   }
 
   test('LITE-01 picks a file, tests it and connects without a password', async ({ page, rilo }) => {
@@ -656,17 +670,8 @@ test.describe('ClickHouse', () => {
     return editor
   }
   async function open(page: Page, server: Server, readOnly = false) {
-    const editor = await form(page, server)
-    await editor.getByLabel('Read-only mode').setChecked(readOnly)
-    await button(editor, 'Save & connect').click()
-    await expect(dialog(page)).toBeHidden()
-    await expect(page.locator('#status')).toContainText('ClickHouse')
-  }
-  async function script(page: Page, sql: string) {
-    await write(page, sql)
-    await page.locator('#script').click()
-    await button(dialog(page), 'Run script').click()
-    await expect(page.locator('#count')).toHaveText(/\d+ ms/)
+    await form(page, server)
+    await save(page, 'ClickHouse', readOnly)
   }
   /** Recreates the rilo_ui database. */
   async function seedClickHouse(page: Page) {
@@ -806,6 +811,185 @@ CREATE VIEW rilo_ui.names AS SELECT name FROM rilo_ui.items;`,
     await button(page, 'Cancel').click()
     await expect(alert(page)).toHaveText('Statement cancelled.')
     expect(await value(page, "SELECT getSetting('max_threads');")).toBe('3')
+  })
+})
+
+test.describe('MongoDB', () => {
+  test.skip(
+    !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_MONGODB_PORT,
+    'Needs a MongoDB server',
+  )
+
+  async function form(page: Page, server: Server) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('MongoDB')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(server.port))
+    await editor.getByLabel('Database').fill('rilo_ui')
+    await editor.getByLabel('Username').fill('root')
+    await editor.locator('#password').fill(server.password)
+    await editor.getByLabel('Use TLS').uncheck()
+    return editor
+  }
+  async function open(page: Page, server: Server, readOnly = false) {
+    await form(page, server)
+    await save(page, 'MongoDB', readOnly)
+  }
+  /** Recreates the rilo_ui database. */
+  async function seedMongoDB(page: Page) {
+    await script(
+      page,
+      `{ dropDatabase: 1 }
+{
+  insert: "items", // The first insert creates the collection.
+  documents: [
+    { _id: 1, name: 'bolt', big: { $numberLong: "9007199254740993" }, note: null },
+    { _id: 2, name: 'nut; it\\'s }' },
+  ],
+}
+{ createIndexes: "items", indexes: [{ key: { name: 1 }, name: "by_name", unique: true }] };
+{ create: "names", viewOn: "items", pipeline: [{ $project: { name: 1 } }] }`,
+    )
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveCount(4)
+  }
+
+  test('MDB-01 needs no username in the form, tests and connects', async ({ page, mongodb }) => {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('MongoDB')
+    await expect(editor.getByLabel('Port')).toHaveValue('27017')
+    await expect(editor.getByLabel('Database')).toHaveValue('test')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(mongodb.port))
+    await editor.getByLabel('Use TLS').uncheck()
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText('the server requires a username and password')
+    await editor.getByLabel('Username').fill('root')
+    await editor.locator('#password').fill(mongodb.password)
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(
+      /^Connected · MongoDB \d+\.\S+ · test as root · \d+ ms$/,
+    )
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^MongoDB \d+\.\S+ · .+ · Unencrypted$/)
+    await expect(page.locator('#databases').getByLabel('MongoDB, connected')).toBeVisible()
+    await run(page)
+    await expect(page.locator('#grid')).toContainText('"db": "test"')
+    await button(page, 'Activity').click()
+    await expect(dialog(page)).toContainText('Operations running on this server.')
+  })
+
+  test('MDB-02 a failed connection explains why', async ({ page, mongodb }) => {
+    const editor = await form(page, mongodb)
+    await editor.locator('#password').fill('wrong')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('authentication failed. Check credentials')
+    await editor.locator('#password').fill(mongodb.password)
+    await editor.getByLabel('Use TLS').check()
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('Check host, port and Use TLS')
+    await expect(page.locator('#status')).toHaveText('Disconnected')
+  })
+
+  test('MDB-03 browses, suggests, generates and exports documents', async ({
+    page,
+    rilo,
+    mongodb,
+  }) => {
+    await open(page, mongodb)
+    await seedMongoDB(page)
+    await expect(page.locator('#tree .object')).toHaveText(['items', 'namesV'])
+    await page.getByRole('button', { name: 'items, collection' }).dblclick()
+    await expect(page.locator('#count')).toHaveText(/^2 documents · /)
+    expect((await rows(page))[0]).toEqual([
+      '{\n  "_id": 1,\n  "name": "bolt",\n  "big": 9007199254740993,\n  "note": null\n}',
+    ])
+    await page.locator('#exportData').click()
+    await expect(button(dialog(page), 'CSV')).toHaveCount(0)
+    const file = join(rilo.dir, 'items.jsonl')
+    rilo.pick(file)
+    await button(dialog(page), 'JSON Lines').click()
+    await expect(() =>
+      expect(readFileSync(file, 'utf8')).toBe(
+        '{"_id":1,"name":"bolt","big":9007199254740993,"note":null}\n{"_id":2,"name":"nut; it\'s }"}\n',
+      ),
+    ).toPass()
+
+    await button(page, 'Actions for items').click()
+    await expect(button(page, 'Import CSV…')).toBeDisabled()
+    await button(page, 'Details…').click()
+    for (const text of ['note: null', '"name":"by_name","unique":true'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Actions for items').click()
+    await button(page, 'Generate command…').click()
+    await button(dialog(page), 'delete').click()
+    await run(page)
+    await expect(page.locator('#grid')).toContainText('"n": 0')
+
+    const suggestions = page.locator('.cm-tooltip-autocomplete li')
+    await write(page, '')
+    await page.keyboard.type('{ find: "')
+    await expect(suggestions).toHaveText(['itemscollection', 'namesview'])
+    await page.keyboard.type('it')
+    await expect(suggestions).toHaveText(['itemscollection'])
+    // The list ignores keys for a moment after it opens.
+    await expect(async () => {
+      await page.keyboard.press('Enter')
+      await expect(suggestions).toHaveCount(0, { timeout: 100 })
+    }).toPass()
+    await page.keyboard.type(', filter: { na')
+    await expect(suggestions.first()).toHaveText('nameitems')
+    await expect(page.locator('.cm-content')).toHaveText('{ find: "items", filter: { na}}')
+  })
+
+  test('MDB-04 read-only mode refuses every write', async ({ page, mongodb }) => {
+    await open(page, mongodb, true)
+    for (const command of [
+      '{ insert: "refused", documents: [{ a: 1 }] }',
+      '{ aggregate: 1, pipeline: [{ $documents: [{ a: 1 }] }, { $out: "refused" }] }',
+    ]) {
+      await run(page, command)
+      await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    }
+    await run(page, '{ count: "refused" }')
+    await expect(page.locator('#grid')).toContainText('"n": 0')
+  })
+
+  test('MDB-05 runs the command at the cursor, reports errors and cancels', async ({
+    page,
+    mongodb,
+  }) => {
+    await open(page, mongodb)
+    await seedMongoDB(page)
+    await write(page, '{ ping: 1 }\n{\n  count: "items"\n}')
+    await run(page)
+    await expect(page.locator('#source')).toHaveText('L2–4')
+    await expect(page.locator('#grid')).toContainText('"n": 2')
+    await script(
+      page,
+      '{ ping: 1 }\n{ insert: "items", documents: [{ name: "bolt" }] }\n{ drop: "items" }',
+    )
+    await expect(alert(page)).toHaveText(
+      /^Command 2: Write 1: 11000 · E11000 duplicate key .+ Earlier commands ran\.$/,
+    )
+    await run(page, 'db.items.find()')
+    await expect(alert(page)).toContainText('Shell methods such as db.items.find() do not work.')
+    await run(page, '{\n  count: "items",\n  query: { name: nope }\n}')
+    await expect(alert(page)).toContainText('Invalid command. Line 3:')
+    await write(
+      page,
+      `{ aggregate: "items", pipeline: [{ $match: { $expr: { $function: {
+  body: "function() { sleep(20000); return true }", args: [], lang: "js" } } } }] }`,
+    )
+    await page.locator('#run').click()
+    await button(page, 'Cancel').click()
+    await expect(alert(page)).toHaveText('Statement cancelled.')
+    await run(page, '{ count: "items" }')
+    await expect(page.locator('#grid')).toContainText('"n": 2')
   })
 })
 
@@ -1260,5 +1444,75 @@ test.describe('Tabs, drafts and settings', () => {
     await page.keyboard.press('Escape')
     await expect(dialog(page)).toBeHidden()
     await rilo.quit()
+  })
+
+  test('LAY-03 the results hide, come back at their height and open for an error', async ({
+    page,
+    rilo,
+  }) => {
+    await connect(page, rilo)
+    const grid = page.locator('#grid')
+    const height = async (selector: string) => (await page.locator(selector).boundingBox())!.height
+    await page.getByRole('separator', { name: 'Results height' }).press('ArrowUp')
+    const [editor, results] = [await height('#editor'), await height('#grid')]
+    await button(page, 'Hide results').click()
+    await expect(grid).toBeHidden()
+    expect(await height('#editor')).toBeGreaterThan(editor + results)
+    await run(page, 'SELECT 1')
+    await expect(page.locator('#count')).toHaveText(/^1 rows · /)
+    await expect(grid).toBeHidden()
+    await button(page, 'Show results').click()
+    expect(await height('#grid')).toBe(results)
+    await button(page, 'Hide results').click()
+    await run(page, 'SELECT nope')
+    await expect(alert(page)).toBeVisible()
+    await expect(button(page, 'Hide results')).toBeVisible()
+  })
+})
+
+test.describe('About', () => {
+  // Stands in for GitHub. The test build has version 0.0.0.
+  let release = { status: 200, tag: '' }
+  const github = createServer((_, res) => {
+    res.statusCode = release.status
+    res.end(JSON.stringify({ tag_name: release.tag }))
+  })
+  test.beforeAll(async () => {
+    await new Promise<void>((done) => github.listen(0, '127.0.0.1', done))
+    const { port } = github.address() as AddressInfo
+    process.env.RILO_TEST_RELEASE_URL = 'http://127.0.0.1:' + port
+  })
+  test.afterAll(() => {
+    delete process.env.RILO_TEST_RELEASE_URL
+    github.close()
+  })
+
+  test('ABT-01 shows the version and checks for updates', async ({ page, rilo }) => {
+    await button(page, 'About').click()
+    const about = dialog(page)
+    await expect(about).toContainText('Development build · MIT License')
+    const check = button(about, 'Check for updates')
+    const state = about.getByRole('status')
+    const download = button(about, 'Open download page')
+
+    release = { status: 403, tag: '' }
+    await check.click()
+    await expect(state).toContainText('cannot check for updates: GitHub answered 403')
+    await expect(download).toBeHidden()
+
+    release = { status: 200, tag: 'v0.0.0' }
+    await check.click()
+    await expect(state).toHaveText('Rilo is up to date.')
+    await expect(download).toBeHidden()
+
+    release.tag = 'v9.1.0'
+    await check.click()
+    await expect(state).toHaveText('Rilo 9.1.0 is available.')
+    await download.click()
+    await expect
+      .poll(() => rilo.opened())
+      .toBe('https://github.com/OutOfStack/rilo/releases/latest')
+    await button(about, 'Open GitHub page').click()
+    await expect.poll(() => rilo.opened()).toBe('https://github.com/OutOfStack/rilo')
   })
 })

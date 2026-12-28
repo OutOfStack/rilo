@@ -5,6 +5,7 @@ EXE := $(if $(filter windows,$(HOST_OS)),.exe)
 WAILS ?= go run github.com/wailsapp/wails/v3/cmd/wails3@$(shell go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)
 # The release workflow sets this from the tag.
 VERSION ?= 0.0.0
+SET_VERSION := -X github.com/outofstack/rilo/internal/app.version=$(VERSION)
 ISCC ?= C:/Program Files (x86)/Inno Setup 6/ISCC.exe
 LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
@@ -51,7 +52,7 @@ dev-run:
 build-windows: frontend notices resources
 	$(if $(filter windows,$(PLATFORM)),,$(error Run $@ on Windows))
 	mkdir -p build/bin/skills/rilo
-	go build -tags production -trimpath -ldflags "-w -s -H windowsgui" -o build/bin/Rilo.exe .
+	go build -tags production -trimpath -ldflags "-w -s -H windowsgui $(SET_VERSION)" -o build/bin/Rilo.exe .
 	cp skills/rilo/SKILL.md build/bin/skills/rilo/
 	cp LICENSE build/bin/LICENSE.txt
 
@@ -62,7 +63,7 @@ build-macos: frontend notices
 	$(if $(filter macos,$(PLATFORM)),,$(error Run $@ on macOS))
 	rm -rf build/bin/Rilo.app
 	mkdir -p $(APP)/MacOS $(APP)/Resources/skills/rilo
-	go build -tags production -trimpath -ldflags "-w -s" -o $(APP)/MacOS/Rilo .
+	go build -tags production -trimpath -ldflags "-w -s $(SET_VERSION)" -o $(APP)/MacOS/Rilo .
 	sed 's/0\.0\.0</$(VERSION)</' build/darwin/Info.plist > $(APP)/Info.plist
 	$(WAILS) generate icons -input build/appicon.png -macfilename $(APP)/Resources/icons.icns -windowsfilename ""
 	cp skills/rilo/SKILL.md $(APP)/Resources/skills/rilo/

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"io"
+	"testing"
 	"time"
 
 	"github.com/outofstack/rilo/internal/engine"
@@ -21,6 +22,14 @@ func ChooseFolderForTest(a *App, dir string) {
 // DraftsPendingForTest reports whether closing would first ask the editor to save.
 func DraftsPendingForTest(a *App) bool {
 	return a.draftsDirty
+}
+
+// SetReleaseForTest pretends to be a released version and changes where updates are looked up.
+func SetReleaseForTest(t *testing.T, current, url string) {
+	t.Helper()
+	oldVersion, oldURL := version, latestReleaseURL
+	version, latestReleaseURL = current, url
+	t.Cleanup(func() { version, latestReleaseURL = oldVersion, oldURL })
 }
 
 // ExportRows writes a result without opening a native save dialog.

@@ -45,8 +45,8 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 		}))
 		// The driver's own insert functions misread quoted names with spaces or parentheses.
 		err := c.db.Exec(options, data.String())
-		if batchCtx.Err() != nil {
-			c.kill(ctx, id)
+		if batchCtx.Err() != nil && !c.kill(ctx, id, "", killTries) {
+			err = errors.Join(err, errStillRunning)
 		}
 		if err != nil {
 			return importError(batchCtx, err, added)
@@ -85,6 +85,9 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 func importError(ctx context.Context, err error, added int) error {
 	message := describe(ctx, err)
 	e, ok := errors.AsType[*ch.Exception](err)
+	if errors.Is(err, errStillRunning) {
+		return fmt.Errorf("%w. Later rows may have been added too. %w", partial(errors.New(message), added), errStillRunning) //nolint:err113 // Built from the cause.
+	}
 	if !ok {
 		return fmt.Errorf("%w. Later rows may have been added too", partial(errors.New(message), added)) //nolint:err113 // Built from the cause.
 	}

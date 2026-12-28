@@ -30,7 +30,9 @@ const (
 	codeWrongPassword    = 193
 	codeRequiredPassword = 194
 	codeSessionNotFound  = 372
+	codeLockedSetting    = 452
 	codeAuthentication   = 516
+	codeNothingToKill    = 785
 )
 
 var (
@@ -42,6 +44,8 @@ var (
 	errConnection       = errors.New("connection failed. Check host, Use TLS and the HTTP port, usually 8443 with TLS or 8123 without")
 	errAuthentication   = errors.New("authentication failed")
 	errServerRejected   = errors.New("ClickHouse rejected connection")
+	errStillRunning     = errors.New("ClickHouse did not confirm that it stopped the statement, so it may still run")
+	errPreviewRunning   = errors.New("The preview is full. ClickHouse did not confirm that it stopped the statement, so it may still run") //nolint:staticcheck // Shown as is.
 )
 
 const (
@@ -57,6 +61,13 @@ const format = "TabSeparatedWithNamesAndTypes"
 
 // A larger row is an error, so it cannot exhaust memory.
 const maxRow = 32 << 20
+
+const (
+	// Behind a balancer that picks servers at random, this reaches one of three servers in 98 of 100 cases.
+	killTries = 10
+	// These usually ended with their connection, so more tries would only delay Cancel.
+	killReadTries = 4
+)
 
 // Conn runs one statement per HTTP request. A server session starts only when a statement needs one.
 type Conn struct {
@@ -121,6 +132,14 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 
 type transport struct{ *http.Transport }
 
+// request is attached to the context of a request that needs more than the driver offers.
+type request struct {
+	server string // The server that answered.
+	last   bool   // Closes the connection afterwards.
+}
+
+type requestKey struct{}
+
 // RoundTrip drops a setting that the driver always sends. It has no effect on text results,
 // and older servers, such as 25.3, then refuse users who cannot change settings.
 func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -128,7 +147,13 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	q := r.URL.Query()
 	q.Del("http_write_exception_in_output_format")
 	r.URL.RawQuery = q.Encode()
-	return t.Transport.RoundTrip(r)
+	own, _ := r.Context().Value(requestKey{}).(*request)
+	r.Close = own != nil && own.last
+	res, err := t.Transport.RoundTrip(r)
+	if own != nil && err == nil {
+		own.server = res.Header.Get("X-Clickhouse-Server-Display-Name")
+	}
+	return res, err
 }
 
 func connectError(ctx context.Context, err error) error {
@@ -207,6 +232,10 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		if i > 0 {
 			earlier = " Earlier statements ran."
 		}
+		if ctx.Err() != nil {
+			out.Error = where + describe(ctx, ctx.Err()) + "." + earlier
+			return out
+		}
 		if c.guard && !guardedRead.MatchString(statement) {
 			out.Error = where + "Read-only mode blocks writes. Only queries such as SELECT can run." + earlier
 			return out
@@ -218,9 +247,15 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		}
 		result, err := c.run(ctx, statement, preview)
 		if err != nil {
+			if errors.Is(err, errPreviewRunning) {
+				out.Add(result)
+			}
 			out.Error = where + describe(ctx, err) + "."
 			if ctx.Err() != nil && !c.guard && (!guardedRead.MatchString(statement) || mentionsInsert.MatchString(statement) || parallelWith.MatchString(statement)) {
 				out.Error += " ClickHouse keeps the changes it already made."
+			}
+			if errors.Is(err, errStillRunning) {
+				out.Error += " " + errStillRunning.Error() + "."
 			}
 			if e, ok := errors.AsType[*ch.Exception](err); ok && e.Code == codeReadOnly && c.guard && mentionsInsert.MatchString(statement) {
 				out.Error += " In read-only mode a query that contains the word insert cannot change settings."
@@ -234,11 +269,23 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 }
 
 func (c *Conn) run(ctx context.Context, sql string, preview *engine.Preview) (engine.Result, error) {
+	// The server stops a query by itself when the connection closes, but only in its read-only mode.
+	reads := guardedRead.MatchString(sql) && !changesSession.MatchString(sql) && !mentionsInsert.MatchString(sql) && !parallelWith.MatchString(sql)
+	readonly := !c.locked && (c.guard || reads)
+	result, err := c.send(ctx, sql, preview, readonly)
+	if e, ok := errors.AsType[*ch.Exception](err); ok && readonly && !c.guard && (e.Code == codeLockedSetting || e.Code == codeReadOnly) {
+		// An administrator or the query itself controls these settings.
+		return c.send(ctx, sql, preview, false)
+	}
+	return result, err
+}
+
+func (c *Conn) send(ctx context.Context, sql string, preview *engine.Preview, readonly bool) (engine.Result, error) {
 	settings := ch.Settings{}
 	if c.database != "" {
 		settings["database"] = c.database
 	}
-	if c.guard && !c.locked {
+	if readonly {
 		// Level 2 allows other settings, but also INSERT INTO FUNCTION. Level 1 allows neither.
 		settings["readonly"] = 2
 		if mentionsInsert.MatchString(sql) {
@@ -260,14 +307,26 @@ func (c *Conn) run(ctx context.Context, sql string, preview *engine.Preview) (en
 	id := rand.Text()
 	result := engine.Result{Rows: [][]*string{}}
 	reads := guardedRead.MatchString(sql)
+	own := &request{}
+	running := false
 	var err error
-	result.Columns, err = c.query(ch.Context(ctx, ch.WithSettings(settings), ch.WithQueryID(id)), sql, func(row []*string) bool {
+	result.Columns, err = c.query(ch.Context(context.WithValue(ctx, requestKey{}, own), ch.WithSettings(settings), ch.WithQueryID(id)), sql, func(row []*string) bool {
 		// Stopping early could cut a write short.
 		return preview.Keep(&result, row) || !reads
 	})
 	if ctx.Err() != nil || errors.Is(err, bufio.ErrTooLong) || result.Truncated && reads {
-		// The server does not stop by itself when Rilo stops reading.
-		c.kill(ctx, id)
+		// The server does not always stop by itself when Rilo stops reading.
+		tries := killTries
+		if readonly {
+			tries = killReadTries
+		}
+		if killed := c.kill(ctx, id, own.server, tries); !killed && !readonly {
+			// Without a server name, a query that ended by itself looks the same.
+			running = result.Truncated && reads && own.server != ""
+			if err != nil {
+				err = errors.Join(err, errStillRunning)
+			}
+		}
 	}
 	if e, ok := errors.AsType[*ch.Exception](err); ok && e.Code == codeSessionNotFound {
 		c.session, c.database = "", c.target
@@ -285,14 +344,34 @@ func (c *Conn) run(ctx context.Context, sql string, preview *engine.Preview) (en
 	if len(result.Columns) > 0 {
 		result.Tag += fmt.Sprintf(" %d", len(result.Rows))
 	}
+	if running {
+		return result, errPreviewRunning
+	}
 	return result, nil
 }
 
-// ponytail: behind a load balancer this can reach another server, which does not know the query.
-func (c *Conn) kill(ctx context.Context, id string) {
+// kill stops a query and reports whether it ended. Behind a load balancer a request can reach a server that does not know
+// the query, so kill tries again. The name of the query's server is empty if it has not answered yet.
+// KILL QUERY ON CLUSTER needs more permissions, and it waits behind other distributed DDL.
+func (c *Conn) kill(ctx context.Context, id, server string, tries int) bool {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	_, _ = c.rows(ctx, killQuery, ch.Named("id", id))
+	for range tries {
+		// Some balancers choose a server only for a new connection.
+		own := &request{last: true}
+		list, err := c.rows(context.WithValue(ctx, requestKey{}, own), killQuery, ch.Named("id", id))
+		if len(list) > 0 && list[0][0] == "finished" {
+			return true
+		}
+		// Older servers answer with nothing. It also means that the query ended by itself, if its own server says so.
+		// ponytail: servers can share a configured display name. Nothing else in the answer tells them apart.
+		e, _ := errors.AsType[*ch.Exception](err)
+		unknown := err == nil && len(list) == 0 || e != nil && e.Code == codeNothingToKill
+		if unknown && server != "" && own.server == server {
+			return true
+		}
+	}
+	return false
 }
 
 // query calls each for every row until it returns false.
@@ -368,6 +447,8 @@ func text(v *string) string {
 // describe returns the message without its final period.
 func describe(ctx context.Context, err error) string {
 	switch {
+	case errors.Is(err, errPreviewRunning): // Even if the context ended during the kill.
+		return err.Error()
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "Statement cancelled after timeout"
 	case ctx.Err() != nil:
