@@ -12,6 +12,7 @@ export const escape = (s: string) =>
 const paths: Record<string, string> = {
   db: 'M4 5a8 3 0 1 0 16 0 8 3 0 1 0-16 0v14a8 3 0 0 0 16 0V5 M4 12a8 3 0 0 0 16 0',
   down: 'm6 9 6 6 6-6',
+  up: 'm6 15 6-6 6 6',
   right: 'm9 6 6 6-6 6',
   lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
   activity: 'M2 12h5l3-9 4 18 3-9h5',
@@ -123,3 +124,11 @@ split.onkeydown = (e) => {
   resizeResults(Number(split.getAttribute('aria-valuenow')) + (e.key === 'ArrowUp' ? 5 : -5))
 }
 split.ondblclick = () => resizeResults(60)
+/** Shows or hides the results. Their bar stays, and so does the height they had. */
+export function showResults(visible: boolean) {
+  split.hidden = $('grid').hidden = !visible
+  const toggle = btn('toggleResults')
+  toggle.innerHTML = icon(visible ? 'down' : 'up')
+  toggle.ariaLabel = toggle.title = visible ? 'Hide results' : 'Show results'
+}
+btn('toggleResults').onclick = () => showResults(!!$('grid').hidden)

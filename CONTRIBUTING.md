@@ -34,17 +34,19 @@ Publish a GitHub release with a tag such as `v0.1.0`. The [release workflow](.gi
 
 To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `make installer VERSION=0.1.0`. The result is in `build/bin`. The installer puts Rilo in `C:\Program Files\Rilo`. Uninstalling keeps connections, settings and drafts.
 
+`VERSION` goes into the installer, the file properties and the program, which shows it in **About** and compares it with the latest release. The release workflow takes it from the tag. Without it the version is `0.0.0`, and **About** shows a development build.
+
 ## Project layout
 
 - [main.go](main.go) embeds the frontend and wires the application into Wails.
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
-- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP.
+- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse), [mongodb](internal/engine/mongodb) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP. MongoDB uses the official [mongo-go-driver](https://github.com/mongodb/mongo-go-driver).
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
 ## Lint and test
 
-Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL and ClickHouse integration tests are opt-in. The SQLite tests use temporary files and always run.
+Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL, ClickHouse and MongoDB integration tests are opt-in. The SQLite tests use temporary files and always run.
 
 Before linting a clean checkout, run `make build` to install frontend dependencies and generate the embedded assets and Wails bindings.
 
@@ -55,9 +57,9 @@ make test
 make lint
 ```
 
-[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL and ClickHouse integration tests and the UI tests.
+[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL, ClickHouse and MongoDB integration tests and the UI tests.
 
-On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL and ClickHouse containers. That page also lists the cases to check by hand.
+On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse and MongoDB containers. That page also lists the cases to check by hand.
 
 The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run TestPostgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
 
@@ -65,6 +67,12 @@ The [ClickHouse test](internal/app/clickhouse_test.go) runs only with `RILO_TEST
 
 ```sh
 podman run -d --rm --name rilo-clickhouse -p 58123:8123 -e CLICKHOUSE_PASSWORD=rilo-disposable -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 docker.io/clickhouse/clickhouse-server:26.8-alpine
+```
+
+The [MongoDB test](internal/app/mongodb_test.go) runs only with `RILO_TEST_MONGODB_PORT` set to the port of a disposable server without TLS on loopback. Set `RILO_TEST_MONGODB_PASSWORD` for the `root` user. Run `go test -count=1 -run MongoDB ./internal/app`. It creates and drops its own databases and user.
+
+```sh
+podman run -d --rm --name rilo-mongodb -p 57017:27017 -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=rilo-disposable docker.io/library/mongo:9.0
 ```
 
 ## Checking desktop changes

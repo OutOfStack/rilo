@@ -177,6 +177,30 @@ func Test_Advanced_ClickHouse(t *testing.T) {
 	}
 }
 
+func Test_MongoDB(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	p := profile()
+	p.Engine, p.Username = profiles.MongoDB, ""
+	if err := p.Validate(); err != nil {
+		t.Fatal("a server without access control needs no username", err)
+	}
+	if strings.Contains(p.Address(), "@") {
+		t.Fatal(p.Address())
+	}
+	if _, err := s.Advanced(p.ID, p.Engine); err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.Resolve(p, "")
+	if err != nil || target.MongoDB.AuthSource != "admin" || target.MongoDB.ReplicaSet != "" || target.MongoDB.SRV {
+		t.Fatalf("wrong defaults: %+v %v", target.MongoDB, err)
+	}
+	p.Engine = profiles.ClickHouse
+	if p.Validate() == nil {
+		t.Fatal("ClickHouse needs a username")
+	}
+}
+
 func Test_Validate_SQLite(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "shop.db")

@@ -5,7 +5,7 @@ import { EditorState, Facet, Prec } from '@codemirror/state'
 import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
 import * as api from './api'
 import type { engine } from './api'
-import { $, btn, input, icon, escape as h, modal, show } from './ui'
+import { $, btn, input, icon, escape as h, modal, reason, show, showResults } from './ui'
 import { scanSQL, scope } from './scope'
 import type { Scan } from './scope'
 import { changed, discard, settings } from './drafts'
@@ -101,7 +101,7 @@ function createTab(
       extensions,
       scanner.of(engine.scan),
       engine.editor(suggest(() => db.live.get(profileID), engine)),
-      profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
+      profileID ? placeholder(`Write ${engine.text} here…`) : EditorState.readOnly.of(true),
     ],
   })
   return { id, profileID, title: title || (profileID ? 'Query ' + ++serial : ''), state, index: 0 }
@@ -282,7 +282,7 @@ function renderResults() {
   $('count').textContent =
     (running ? 'Running…  ' : '') +
     (out
-      ? (r?.Columns!.length ? r.Rows!.length + ' rows · ' : '') +
+      ? (r?.Columns!.length ? r.Rows!.length + (r!.Documents ? ' documents · ' : ' rows · ') : '') +
         out.Elapsed +
         ' ms' +
         (r?.Truncated ? ' · Preview limited' : '')
@@ -339,8 +339,9 @@ async function execute(text: string, label: string, from?: number) {
   try {
     tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
     tab.index = 0
+    if (tab.out.Error) showResults(true)
     tab.source = { doc, sql: text, from, label }
-    tab.altered ||= /\b(create|alter|drop|rename|attach|detach)\b/i.test(text)
+    tab.altered ||= engineOf(p).alters.test(text)
     // The object list has its own session, which sees a change only once it is committed.
     if (tab.altered && tab.out.Tx === 'I') {
       tab.altered = false
@@ -378,15 +379,21 @@ $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
 $('exportData').onclick = () => {
   const result = current.out!.Results![current.index]
+  const documents = result.Documents
   show(
     'Export loaded rows',
     '<p>' +
       result.Rows!.length +
-      ' rows' +
+      (documents ? ' documents' : ' rows') +
       (result.Truncated ? ' from a limited preview' : '') +
-      '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.</p><div class="row"><button id="csv" class="outline push">CSV</button><button id="jsonl" class="primary">JSON Lines</button></div>',
+      (documents
+        ? '. JSON Lines writes each document as Extended JSON on its own line.'
+        : '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.') +
+      '</p><div class="row">' +
+      (documents ? '' : '<button id="csv" class="outline push">CSV</button>') +
+      `<button id="jsonl" class="primary${documents ? ' push' : ''}">JSON Lines</button></div>`,
   )
-  for (const fmt of ['csv', 'jsonl'])
+  for (const fmt of documents ? ['jsonl'] : ['csv', 'jsonl'])
     $(fmt).onclick = async () => {
       modal.close()
       await api.Export(result, fmt)
@@ -412,6 +419,33 @@ async function activity(button: HTMLButtonElement) {
 }
 $('activity').onclick = () => activity(btn('activity'))
 $('guide').onclick = () => api.ShowGuide()
+$('about').onclick = async () => {
+  const version = await api.Version()
+  show(
+    'About Rilo',
+    '<p>' +
+      (version ? 'Version ' + h(version) : 'Development build') +
+      ' · MIT License</p><div class="row"><button id="checkUpdate" class="outline">Check for updates</button><button id="download" class="primary" hidden>Open download page</button><span id="updateState" class="muted" role="status"></span></div><div class="row"><button id="repository" class="outline">Open GitHub page</button><button id="licenses" class="outline">Show licenses</button></div>',
+  )
+  const check = btn('checkUpdate'),
+    state = $('updateState'),
+    download = btn('download')
+  check.onclick = async () => {
+    check.disabled = true
+    state.textContent = 'Checking…'
+    try {
+      const latest = await api.CheckUpdate()
+      download.hidden = !latest
+      state.textContent = latest ? 'Rilo ' + latest + ' is available.' : 'Rilo is up to date.'
+    } catch (err) {
+      state.textContent = reason(err)
+    }
+    check.disabled = false
+  }
+  download.onclick = () => api.OpenDownload()
+  $('repository').onclick = () => api.OpenRepository()
+  $('licenses').onclick = () => api.ShowLicenses()
+}
 window.addEventListener(
   'keydown',
   (e) => {
@@ -459,7 +493,7 @@ function selectDatabase() {
   target = !p
     ? ''
     : p.Alias && !engine.file
-      ? p.Username + ' @ ' + p.Alias + ' / ' + p.Database
+      ? (p.Username && p.Username + ' @ ') + p.Alias + ' / ' + p.Database
       : targetOf(p)
   $('alias').textContent = p ? shortName(p) : 'Connect'
   $('database').hidden = !p?.Alias

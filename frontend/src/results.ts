@@ -7,16 +7,10 @@ export function table(r: engine.Result) {
       c.Type,
     ),
   )
+  const cell = r.Documents ? () => 'document' : (i: number) => (numeric[i] ? 'numeric' : '')
   const headers = r
     .Columns!.map(
-      (c, i) =>
-        '<th class="' +
-        (numeric[i] ? 'numeric' : '') +
-        '">' +
-        h(c.Name) +
-        '<span>' +
-        h(c.Type) +
-        '</span></th>',
+      (c, i) => '<th class="' + cell(i) + '">' + h(c.Name) + '<span>' + h(c.Type) + '</span></th>',
     )
     .join('')
   const rows = r
@@ -29,7 +23,7 @@ export function table(r: engine.Result) {
           .map((v, i) =>
             v === null
               ? '<td class="null">NULL</td>'
-              : '<td class="' + (numeric[i] ? 'numeric' : '') + '">' + h(v) + '</td>',
+              : '<td class="' + cell(i) + '">' + h(v) + '</td>',
           )
           .join('') +
         '</tr>',

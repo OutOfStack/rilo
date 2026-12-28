@@ -18,6 +18,7 @@ type fileDialogs struct {
 	openDatabase func() (string, error)
 	confirm      func(title, message string) (bool, error)
 	copy         func(text string) bool
+	openURL      func(url string) error
 }
 
 // testDialogs replaces the native dialogs in UI test builds.
@@ -89,7 +90,8 @@ func nativeDialogs() fileDialogs {
 			question.Show()
 			return <-answer, nil
 		},
-		copy: application.Get().Clipboard.SetText,
+		copy:    application.Get().Clipboard.SetText,
+		openURL: application.Get().Browser.OpenURL,
 	}
 }
 

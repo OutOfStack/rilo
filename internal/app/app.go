@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/engine/clickhouse"
+	"github.com/outofstack/rilo/internal/engine/mongodb"
 	"github.com/outofstack/rilo/internal/engine/postgres"
 	"github.com/outofstack/rilo/internal/engine/sqlite"
 	"github.com/outofstack/rilo/internal/profiles"
@@ -74,6 +75,8 @@ const oneTransaction = "Empty fields are empty strings. The entire import is one
 var drivers = map[string]driver{
 	"":              {connector(postgres.Connect), quoteName, oneTransaction},
 	profiles.SQLite: {connector(sqlite.Connect), quoteName, oneTransaction},
+	// Collections do not accept a CSV import.
+	profiles.MongoDB: {connector(mongodb.Connect), quoteName, ""},
 	profiles.ClickHouse: {
 		connector(clickhouse.Connect), clickhouse.Quote,
 		"ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches.",

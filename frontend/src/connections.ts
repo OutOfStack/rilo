@@ -12,7 +12,9 @@ export const shortName = (p: profiles.Profile) =>
 const nameOf = (p: profiles.Profile) =>
   p.Alias || (p.Environment ? p.Environment + ' · ' : '') + shortName(p)
 export const targetOf = (p: profiles.Profile) =>
-  engineOf(p).file ? p.Database : `${p.Username} @ ${p.Host}:${p.Port} / ${p.Database}`
+  engineOf(p).file
+    ? p.Database
+    : `${p.Username && p.Username + ' @ '}${p.Host}:${p.Port} / ${p.Database}`
 
 const passwordField = (p: profiles.Profile) =>
   `<label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>`
@@ -168,7 +170,7 @@ export function connections(
      : `<div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
  <label>${engine.portLabel}<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
  <label>Database<input id="db" required value="${h(p.Database)}"></label>
- <label>Username<input id="user" required value="${h(p.Username)}"></label>
+ <label>Username${engine.anonymous ? ' (if required)' : ''}<input id="user" ${engine.anonymous ? '' : 'required'} value="${h(p.Username)}"></label>
  ${passwordField(p)}
  <label class="row"><input type="checkbox" id="remember" ${checked(p.Remember)}>Remember password in OS vault</label>`
  }

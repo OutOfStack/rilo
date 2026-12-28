@@ -9,7 +9,7 @@ import (
 // Conn is one database session. Callers must not use it concurrently.
 type Conn interface {
 	// Run executes statements in order and keeps up to limit rows of each result.
-	// ClickHouse and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
+	// ClickHouse, MongoDB and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
 	Run(ctx context.Context, statements []string, limit int) Outcome
 	Catalog(ctx context.Context) ([]Relation, error)
 	Details(ctx context.Context, obj Relation) (Details, error)
@@ -34,7 +34,7 @@ type Info struct {
 }
 
 // Relation identifies a catalog object. Kind is r (table), p (partitioned table), v (view),
-// m (materialized view) or f (foreign table). It is empty for a schema without objects.
+// m (materialized view), f (foreign table) or c (MongoDB collection). It is empty for a schema without objects.
 type Relation struct {
 	Schema, Name, Kind string
 	// Columns holds plain names for suggestions in the editor.
@@ -56,6 +56,8 @@ type Column struct{ Name, Type string }
 
 // Result holds one statement’s preview. A nil cell represents SQL NULL.
 type Result struct {
+	// Documents reports that each row is one Extended JSON document.
+	Documents bool
 	Columns   []Column
 	Rows      [][]*string
 	Tag       string

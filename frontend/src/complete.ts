@@ -34,7 +34,13 @@ export const quote = (name: string, clickhouse = false, mark = '"') =>
   mark + (clickhouse ? name.replaceAll('\\', '\\\\') : name).replaceAll(mark, mark + mark) + mark
 
 export const kindOf = (o: engine.Relation) =>
-  o.Kind === 'v' ? 'view' : o.Kind === 'm' ? 'materialized view' : 'table'
+  o.Kind === 'v'
+    ? 'view'
+    : o.Kind === 'm'
+      ? 'materialized view'
+      : o.Kind === 'c'
+        ? 'collection'
+        : 'table'
 
 const sources = new WeakMap<engine.Relation[], Source>()
 

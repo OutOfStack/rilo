@@ -32,11 +32,12 @@ export const suggest =
 export function catalog(
   connection: app.Connection | undefined,
   guard: boolean,
-  { qualified, preview: previewOf, drafts }: Engine,
+  { qualified, preview: previewOf, drafts, generate }: Engine,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
   actions.hidePopover()
   const token = connection?.Token || ''
+  $('generate').textContent = generate + '…'
   let items: engine.Relation[] = []
   const expanded = new Set([connection?.Info.Schema || ''])
   let selected: engine.Relation | undefined
@@ -203,7 +204,7 @@ export function catalog(
     const { o, d } = await inspect()
     const queries = drafts(o, d)
     show(
-      'Generate SQL',
+      generate,
       '<p>Open a draft in a new tab. Replace parameters and review predicates before running.</p><div class="list">' +
         Array.from(queries.keys(), (q) => '<button class="outline">' + q + '</button>').join('') +
         '</div>',

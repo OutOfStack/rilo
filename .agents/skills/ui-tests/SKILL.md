@@ -11,7 +11,7 @@ description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Pl
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against real PostgreSQL and ClickHouse servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse and MongoDB servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -132,6 +132,18 @@ These start a second container, `rilo-ui-test-clickhouse`, from `clickhouse-serv
 | CH-04 | In read-only mode run `CREATE`, `WITH … INSERT INTO FUNCTION`, `SET readonly = 0` and a query with `SETTINGS`. | The first three are refused. The query runs. |
 | CH-05 | Run a script with `SET`, a `#` comment and a missing column. Read the setting again. Cancel an endless query and read it once more. | The error names statement 3 and code 47, and the fourth does not run. The setting lasts in the tab, also after **Statement cancelled.** |
 
+### MongoDB
+
+These start a container named `rilo-ui-test-mongodb` from `mongo:9.0`. To use an existing server, set `RILO_TEST_MONGODB_PORT` to its port and `RILO_TEST_MONGODB_PASSWORD` to the password of `root`. The tests drop and recreate the `rilo_ui` database. They are skipped when only `RILO_TEST_PORT` is set.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| MDB-01 | Choose **MongoDB**. Test without a username, then with one. Connect, run the starter command and open **Activity**. | Port is 27017 and database `test`. The first test says that the server requires a username. Badge and footer show MongoDB. Activity explains which operations it lists. |
+| MDB-02 | Connect with a wrong password, then with TLS against a non-TLS server. | Each shows its own reason. Rilo stays disconnected. |
+| MDB-03 | Create a collection, an index and a view in a script. Preview, export, open **Details**, generate a delete and type a command. | The objects appear by themselves. Documents keep 64-bit integers and field order. Only **JSON Lines** is offered. The draft deletes nothing. Collections and fields are suggested. **Import CSV** is disabled. |
+| MDB-04 | In read-only mode run `insert` and an `aggregate` with `$out`. | Both are refused and nothing is written. |
+| MDB-05 | Run the second of two commands, a script with a duplicate key, a shell method and invalid text. Cancel a slow query. | The error names command 2 and the third does not run. The others explain the notation or name the line. **Statement cancelled.** |
+
 ### Objects
 
 | ID | Steps | Expected |
@@ -162,6 +174,15 @@ These start a second container, `rilo-ui-test-clickhouse`, from `clickhouse-serv
 | SET-03 | Switch the system between light and dark. Choose **Dark**, restart, then choose **Light** and **System**. | **System** follows the change at once. A chosen theme applies on save, ignores the system and is still used after the restart. |
 | LAY-01 | Move both dividers with arrow keys. Double-click the results divider. | The panes resize. Double-click restores 60%. |
 | LAY-02 | Click **Maximize**, then **Restore**. Repeat with **Settings** open. Click **Close window**. | The window and the button change, also over a dialog. Rilo closes. |
+| LAY-03 | Resize the results, then click **Hide results**. Run a query, click **Show results**, hide them again and run a query that fails. | The editor takes the space. The row count and time still appear. The results return at the same height, and by themselves for the error. |
+
+### About
+
+A local server answers in place of GitHub.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| ABT-01 | Click **About**, then **Check for updates** while GitHub refuses, has the same version and has a newer one. Click **Open download page** and **Open GitHub page**. | Shows **Development build**. The three checks show the reason, **Rilo is up to date** and the new version. Only the last one offers the download page. Both pages have the right address. |
 
 ## Manual cases
 
@@ -192,7 +213,7 @@ Record each ID as pass, fail or not run, with what appeared on screen. Do not ma
 | MAN-03 | Save a CSV with header `name,note` and rows `Cid,` and `Dee,hi`. Use **… → Import CSV** on `people` and confirm. | The question shows the target, columns and first row. Rilo reports 2 rows appended. Cid's note is an empty string, not NULL. |
 | MAN-04 | **Settings → Choose folder…**, pick an empty folder, **Save settings**. | Open tabs are copied there as `.sql` files. The old files remain. |
 | MAN-05 | Disconnect. Open **Edit connection → Edit advanced file**. Repeat for a new SQLite connection. | A TOML template opens in the text editor with a 30 minute idle timeout. The SQLite one has only the three timeouts. |
-| MAN-06 | Click **Show usage guide**. | The file manager opens with `SKILL.md` selected. |
+| MAN-06 | Click **Show usage guide**. Click **About**, then **Show licenses** and **Open GitHub page**. | The file manager opens with `SKILL.md` selected, then with `THIRD-PARTY-NOTICES.txt`. The browser opens the repository. |
 | MAN-07 | Reconnect. Run `BEGIN` and close the window. Answer **No**, then close again and answer **Yes**. | Rilo warns about the open transaction both times. **No** keeps it running, **Yes** closes it. |
 | MAN-08 | With `RILO_DATA_DIR` set to one folder, launch `build/bin/Rilo.exe` twice. Minimize the first window before the second launch. | The first window returns. No second window opens. |
 | MAN-09 | Drag the window by an empty part of the header. Double-click the header, then drag it down. Right-click the header of the normal window, then of the maximized one. Drag the top edge. Press `Win+Left`. | The window moves, maximizes, restores with the **Maximize** icon, resizes and snaps. The window menu offers **Move**, **Size** and **Maximize** on a normal window and only **Restore** of these four on a maximized one. |

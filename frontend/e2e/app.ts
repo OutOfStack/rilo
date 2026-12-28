@@ -24,6 +24,7 @@ export interface Rilo {
   pick(path: string): void
   asked(): string
   copied(): string
+  opened(): string
   start(): Promise<void>
   exited(): Promise<void>
   quit(): Promise<void>
@@ -54,6 +55,13 @@ function engine() {
 }
 
 const password = 'rilo-disposable'
+interface Image {
+  run: string[]
+  port: string
+  ready(ip: string): string[]
+  /** Connects standard input and output to the server. The default is nc. */
+  pipe?(ip: string): string[]
+}
 const images = {
   postgres: {
     run: ['-e', 'POSTGRES_PASSWORD=' + password, 'docker.io/library/postgres:18-alpine'],
@@ -69,11 +77,28 @@ const images = {
     port: '8123',
     ready: (ip: string) => ['wget', '-qO', '/dev/null', `http://${ip}:8123/ping`],
   },
-}
+  mongodb: {
+    run: [
+      '-e',
+      'MONGO_INITDB_ROOT_USERNAME=root',
+      '-e',
+      'MONGO_INITDB_ROOT_PASSWORD=' + password,
+      'docker.io/library/mongo:9.0',
+    ],
+    port: '27017',
+    ready: (ip: string) => ['mongosh', '--quiet', '--host', ip, '--eval', 'db.hello().ok'],
+    // The image has no nc.
+    pipe: (ip: string) => [
+      'bash',
+      '-c',
+      `exec 3<>/dev/tcp/${ip}/27017 4<&0; cat <&4 >&3 & cat <&3; kill $!`,
+    ],
+  },
+} satisfies Record<string, Image>
 
 async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postgres') {
   const cli = engine()
-  const image = images[kind]
+  const image: Image = images[kind]
   const remove = () => execFileSync(cli, ['rm', '-f', id], { stdio: 'ignore' })
   try {
     // An interrupted run leaves its container behind.
@@ -92,7 +117,8 @@ async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postg
     ).toPass({ timeout: 60_000, intervals: [500] })
     // Published ports are unreachable from Windows on some Podman setups. Tunnel through exec instead.
     const tunnel = createServer((socket) => {
-      const nc = spawn(cli, ['exec', '-i', id, 'nc', ip, image.port], {
+      const pipe = image.pipe?.(ip) ?? ['nc', ip, image.port]
+      const nc = spawn(cli, ['exec', '-i', id, ...pipe], {
         stdio: ['pipe', 'pipe', 'ignore'],
       })
       socket.pipe(nc.stdin)
@@ -195,10 +221,14 @@ const database =
 
 export const test = base.extend<
   { rilo: Rilo },
-  { server: Server; tlsServer: Server & { ca: string }; clickhouse: Server }
+  { server: Server; tlsServer: Server & { ca: string }; clickhouse: Server; mongodb: Server }
 >({
   clickhouse: [
     database('RILO_TEST_CLICKHOUSE', () => container('rilo-ui-test-clickhouse', 'clickhouse')),
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  mongodb: [
+    database('RILO_TEST_MONGODB', () => container('rilo-ui-test-mongodb', 'mongodb')),
     { scope: 'worker', timeout: 180_000 },
   ],
   // Started only for the tests that ask for it.
@@ -233,6 +263,7 @@ export const test = base.extend<
         pick: (path: string) => writeFileSync(join(dir, 'dialog'), path),
         asked: () => readFileSync(join(dir, 'dialog.asked'), 'utf8'),
         copied: () => readFileSync(join(dir, 'dialog.copied'), 'utf8'),
+        opened: () => readFileSync(join(dir, 'dialog.opened'), 'utf8'),
         async start() {
           // DevTools of this webview, see uitest.go. A fixed port could reach a Rilo left over from another run.
           const probe = createServer()

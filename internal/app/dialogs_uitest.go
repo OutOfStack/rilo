@@ -22,6 +22,10 @@ func init() {
 		}
 		return strings.TrimSpace(string(data)), err
 	}
+	// The UI tests answer the update check themselves.
+	if url := os.Getenv("RILO_TEST_RELEASE_URL"); url != "" {
+		latestReleaseURL = url
+	}
 	testDialogs = fileDialogs{
 		folder:       pick,
 		save:         func(string) (string, error) { return pick() },
@@ -35,6 +39,10 @@ func init() {
 		// Keep the user's clipboard intact.
 		copy: func(text string) bool {
 			return os.WriteFile(answer+".copied", []byte(text), 0600) == nil //nolint:gosec // The UI tests set this path.
+		},
+		// Record the address instead of opening a browser.
+		openURL: func(url string) error {
+			return os.WriteFile(answer+".opened", []byte(url), 0600) //nolint:gosec // The UI tests set this path.
 		},
 	}
 }
