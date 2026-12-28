@@ -52,7 +52,7 @@ jobs:
             $p.WaitForExit()
           }
           Invoke-Setup $setup
-          foreach ($file in 'Rilo.exe', 'skills\rilo\SKILL.md') {
+          foreach ($file in 'Rilo.exe', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'skills\rilo\SKILL.md') {
             if (-not (Test-Path "$app\$file")) { throw "$file is not in $app" }
           }
           # Only the installed copy has to be closed.

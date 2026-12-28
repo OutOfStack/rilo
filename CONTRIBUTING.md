@@ -26,6 +26,8 @@ All builds share your saved connections and drafts. Run `make launch-clean` to s
 
 The build generates Wails bindings and embeds the compiled frontend in the executable. It also copies [the usage guide](skills/rilo/SKILL.md) into the package. The Windows executable needs its adjacent `skills` directory. On macOS the guide lives under `Contents/Resources/skills/rilo` in the app bundle.
 
+The package also includes [the license](LICENSE) and `THIRD-PARTY-NOTICES.txt` with the licenses of the Go and npm dependencies. [notices.ts](build/notices.ts) writes the notices during the build, and fails if a new dependency has no license file.
+
 ## Release
 
 Publish a GitHub release with a tag such as `v0.1.0`. The [release workflow](.github/workflows/release.yml) builds that tag and attaches `Rilo-0.1.0-windows-x64-setup.exe` to the release. The installer is not signed.

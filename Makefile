@@ -8,7 +8,7 @@ VERSION ?= 0.0.0
 ISCC ?= C:/Program Files (x86)/Inno Setup 6/ISCC.exe
 LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
-.PHONY: build installer launch run frontend resources dev dev-build dev-run launch-clean test test-go test-ts test-ui lint lint-go lint-ts build-windows build-macos launch-windows launch-macos run-windows run-macos
+.PHONY: build installer launch run frontend notices resources dev dev-build dev-run launch-clean test test-go test-ts test-ui lint lint-go lint-ts build-windows build-macos launch-windows launch-macos run-windows run-macos
 
 build: build-$(PLATFORM)
 launch: launch-$(PLATFORM)
@@ -22,6 +22,11 @@ frontend/node_modules: frontend/package-lock.json
 frontend: frontend/node_modules
 	$(WAILS) generate bindings -ts -i -silent -d frontend/bindings
 	npm --prefix frontend run build
+
+# The licenses of the dependencies in the build. Each package must include them.
+notices: frontend
+	mkdir -p build/bin
+	node build/notices.ts > build/bin/THIRD-PARTY-NOTICES.txt
 
 # The icon, manifest and version that go build puts in every Windows executable.
 resources:
@@ -43,16 +48,17 @@ dev-build:
 dev-run:
 	./build/dev/Rilo$(EXE)
 
-build-windows: frontend resources
+build-windows: frontend notices resources
 	$(if $(filter windows,$(PLATFORM)),,$(error Run $@ on Windows))
 	mkdir -p build/bin/skills/rilo
 	go build -tags production -trimpath -ldflags "-w -s -H windowsgui" -o build/bin/Rilo.exe .
 	cp skills/rilo/SKILL.md build/bin/skills/rilo/
+	cp LICENSE build/bin/LICENSE.txt
 
 build-macos: APP := build/bin/Rilo.app/Contents
 build-macos: export CGO_CFLAGS := -mmacosx-version-min=12.0
 build-macos: export CGO_LDFLAGS := -mmacosx-version-min=12.0
-build-macos: frontend
+build-macos: frontend notices
 	$(if $(filter macos,$(PLATFORM)),,$(error Run $@ on macOS))
 	rm -rf build/bin/Rilo.app
 	mkdir -p $(APP)/MacOS $(APP)/Resources/skills/rilo
@@ -60,6 +66,8 @@ build-macos: frontend
 	sed 's/0\.0\.0</$(VERSION)</' build/darwin/Info.plist > $(APP)/Info.plist
 	$(WAILS) generate icons -input build/appicon.png -macfilename $(APP)/Resources/icons.icns -windowsfilename ""
 	cp skills/rilo/SKILL.md $(APP)/Resources/skills/rilo/
+	cp LICENSE $(APP)/Resources/LICENSE.txt
+	cp build/bin/THIRD-PARTY-NOTICES.txt $(APP)/Resources/
 	codesign --force --deep --sign - build/bin/Rilo.app
 
 # Needs Inno Setup 6.

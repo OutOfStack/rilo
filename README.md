@@ -55,3 +55,7 @@ Choose **Settings → Choose folder…** to change where drafts are saved. Open 
 ## Help that works offline
 
 **Show usage guide** reveals the [Markdown guide](skills/rilo/SKILL.md) bundled with Rilo. Read it yourself or share it with an assistant. It contains no credentials, queries, or results and grants no database access.
+
+## License
+
+Rilo is available under the [MIT License](LICENSE). Each package includes the licenses of its dependencies in `THIRD-PARTY-NOTICES.txt`.
