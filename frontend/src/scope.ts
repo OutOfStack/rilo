@@ -43,8 +43,12 @@ interface Statement {
   closed: boolean // False for unterminated quotes, comments, parentheses and bodies.
 }
 
-function* scan(sql: string, clickhouse: boolean): Generator<Statement> {
-  const pattern = clickhouse ? CLICKHOUSE_TOKEN : TOKEN
+/** Finds the statements of a text in order. */
+export type Scan = (text: string) => Iterable<Statement>
+export const scanSQL: Scan = (sql) => scan(sql, TOKEN)
+export const scanClickHouse: Scan = (sql) => scan(sql, CLICKHOUSE_TOKEN)
+
+function* scan(sql: string, pattern: RegExp): Generator<Statement> {
   let pos = 0
   let start = -1
   let end = -1
@@ -122,11 +126,11 @@ export function scope(
   sql: string,
   from: number,
   to: number,
-  clickhouse = false,
+  statements = scanSQL,
 ): { from: number; to: number } | null {
   if (from !== to) return sql.slice(from, to).trim() ? { from, to } : null
   let found: { from: number; to: number } | null = null
-  for (const s of scan(sql, clickhouse)) {
+  for (const s of statements(sql)) {
     // A caret squeezed between two statements (a;|b) belongs to neither.
     if (found) return s.from === from ? null : found
     if (from > s.end) continue
@@ -138,5 +142,5 @@ export function scope(
 }
 
 /** Every statement in order. Unfinished text is kept last, so the database can report it. */
-export const split = (sql: string, clickhouse = false) =>
-  Array.from(scan(sql, clickhouse), (s) => sql.slice(s.from, s.to))
+export const split = (sql: string, statements = scanSQL) =>
+  Array.from(statements(sql), (s) => sql.slice(s.from, s.to))

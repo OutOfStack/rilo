@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/engine/postgres"
@@ -59,6 +60,39 @@ func New(store profiles.Store) *App {
 	return &App{dialogs: testDialogs, store: store, workspaces: make(map[string]*workspace)}
 }
 
+// driver holds what the app needs from an engine before it has a session.
+type driver struct {
+	connect func(context.Context, profiles.Target) (engine.Conn, engine.Info, error)
+	// quote returns a dotted name with quoted parts.
+	quote func(parts ...string) string
+	// importNote explains how a CSV import treats values and errors.
+	importNote string
+}
+
+const oneTransaction = "Empty fields are empty strings. The entire import is one transaction."
+
+var drivers = map[string]driver{
+	"":              {connector(postgres.Connect), quoteName, oneTransaction},
+	profiles.SQLite: {connector(sqlite.Connect), quoteName, oneTransaction},
+	profiles.ClickHouse: {
+		connector(clickhouse.Connect), clickhouse.Quote,
+		"ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches.",
+	},
+}
+
+func quoteName(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
+
+// connector returns no connection after an error. A nil *Conn inside the interface would not equal nil.
+func connector[C engine.Conn](connect func(context.Context, profiles.Target) (C, engine.Info, error)) func(context.Context, profiles.Target) (engine.Conn, engine.Info, error) {
+	return func(ctx context.Context, t profiles.Target) (engine.Conn, engine.Info, error) {
+		c, info, err := connect(ctx, t)
+		if err != nil {
+			return nil, info, err
+		}
+		return c, info, nil
+	}
+}
+
 type session struct {
 	conn   engine.Conn
 	run    string
@@ -66,21 +100,8 @@ type session struct {
 }
 
 func (s *session) open(ctx context.Context, t profiles.Target) (engine.Info, error) {
-	var c engine.Conn
-	var info engine.Info
-	var err error
-	switch t.Engine {
-	case profiles.SQLite:
-		c, info, err = sqlite.Connect(ctx, t)
-	case profiles.ClickHouse:
-		c, info, err = clickhouse.Connect(ctx, t)
-	default:
-		c, info, err = postgres.Connect(ctx, t)
-	}
-	// Assign only on success. A nil *Conn inside the interface would not equal nil.
-	if err == nil {
-		s.conn = c
-	}
+	c, info, err := drivers[t.Engine].connect(ctx, t)
+	s.conn = c
 	return info, err
 }
 

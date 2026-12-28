@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { scope, split } from '../src/scope.ts'
+import { scanClickHouse, scope, split } from '../src/scope.ts'
 
 test('selection wins, even across statements. Blank selection never runs nearby SQL', () => {
   const sql = 'select  1; select 2'
@@ -46,12 +46,12 @@ test('ClickHouse text, names and comments follow its own rules', () => {
     'select 1 // ;\n + 2',
     "select '\\\\'",
   ]) {
-    assert.deepEqual(split(q + '; select 3', true), [q, 'select 3'], q)
-    assert.deepEqual(scope(q + '; select 3', 1, 1, true), { from: 0, to: q.length })
+    assert.deepEqual(split(q + '; select 3', scanClickHouse), [q, 'select 3'], q)
+    assert.deepEqual(scope(q + '; select 3', 1, 1, scanClickHouse), { from: 0, to: q.length })
   }
-  assert.equal(scope('select `a; select 2', 1, 1, true), null)
+  assert.equal(scope('select `a; select 2', 1, 1, scanClickHouse), null)
   for (const comment of ['// c', '# c', '#! c'])
-    assert.deepEqual(scope('select 1;' + comment, 9, 9, true), { from: 0, to: 8 })
+    assert.deepEqual(scope('select 1;' + comment, 9, 9, scanClickHouse), { from: 0, to: 8 })
 })
 test('ambiguous and unfinished input', () => {
   for (const q of ["select '", 'select $$foo;', 'select /*', 'select (1', '   '])

@@ -2,21 +2,17 @@ import * as api from './api'
 import { Events } from '@wailsio/runtime'
 import type { profiles, app } from './api'
 import { $, btn, input, icon, escape as h, modal, reason, show } from './ui'
+import { engineOf, engines } from './engines'
 
-// ponytail: engine checks are fine for three engines. Before adding a fourth, replace them with one description per engine.
-export const isSQLite = (p?: profiles.Profile) => p?.Engine === 'sqlite'
-export const isClickHouse = (p?: profiles.Profile) => p?.Engine === 'clickhouse'
-export const engineOf = (p: profiles.Profile) =>
-  isSQLite(p) ? 'SQLite' : isClickHouse(p) ? 'ClickHouse' : 'PostgreSQL'
-// A SQLite database is a file path. Its name is the last part.
+// The name of a file is the last part of its path.
 export const databaseOf = (p: profiles.Profile) =>
-  isSQLite(p) ? p.Database.split(/[\\/]/).pop()! : p.Database
+  engineOf(p).file ? p.Database.split(/[\\/]/).pop()! : p.Database
 export const shortName = (p: profiles.Profile) =>
-  p.Alias || databaseOf(p) + (isSQLite(p) ? '' : ' @ ' + p.Host)
+  p.Alias || databaseOf(p) + (engineOf(p).file ? '' : ' @ ' + p.Host)
 const nameOf = (p: profiles.Profile) =>
   p.Alias || (p.Environment ? p.Environment + ' · ' : '') + shortName(p)
 export const targetOf = (p: profiles.Profile) =>
-  isSQLite(p) ? p.Database : `${p.Username} @ ${p.Host}:${p.Port} / ${p.Database}`
+  engineOf(p).file ? p.Database : `${p.Username} @ ${p.Host}:${p.Port} / ${p.Database}`
 
 const passwordField = (p: profiles.Profile) =>
   `<label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>`
@@ -35,8 +31,9 @@ export function connections(
   }
   function badge(p: profiles.Profile) {
     const connected = live.has(p.ID)
-    const label = engineOf(p) + (connected ? ', connected' : ', disconnected')
-    return `<span class="badge${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">${isSQLite(p) ? 'SL' : isClickHouse(p) ? 'CH' : 'PG'}</span>`
+    const engine = engineOf(p)
+    const label = engine.name + (connected ? ', connected' : ', disconnected')
+    return `<span class="badge${connected ? ' live' : ''}" role="img" aria-label="${label}" title="${label}">${engine.badge}</span>`
   }
   function draw() {
     const current = profile(selected)
@@ -100,19 +97,20 @@ export function connections(
       }
       return
     }
+    const { file } = engineOf(p)
     show(
       'Connect to ' + nameOf(p),
       `<form autocomplete="off">
  <p class="target">${h(targetOf(p))}</p>
- <p>${p.Guard ? 'Read-only' : 'Writes enabled'}${isSQLite(p) ? '' : p.TLS ? ' · TLS' : ' · Unencrypted'}</p>
- ${isSQLite(p) ? '' : passwordField(p)}
+ <p>${p.Guard ? 'Read-only' : 'Writes enabled'}${file ? '' : p.TLS ? ' · TLS' : ' · Unencrypted'}</p>
+ ${file ? '' : passwordField(p)}
  <p id="feedback" aria-live="polite"></p>
  <div class="row"><button id="edit" type="button" class="outline">Edit connection</button>
  <button type="submit" id="connect" class="primary push">Connect</button></div></form>`,
     )
     $('edit').onclick = () => edit(p, true)
     onSubmit((_, pass) => connect(p, pass))
-    $(p.Remember || isSQLite(p) ? 'connect' : 'password').focus()
+    $(p.Remember || file ? 'connect' : 'password').focus()
   }
   async function connect(profile: profiles.Profile, pass: string) {
     // The selected tab can be blank or offline. Fall back to the latest connection.
@@ -130,7 +128,7 @@ export function connections(
     if (!list.length) return addProfile()
     show(
       'Connections',
-      `<div class="list">${list.map((p) => `<div class="row"><button>${badge(p)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [databaseOf(p), p.Environment].filter(Boolean).join(' · ') : isSQLite(p) ? p.Database : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
+      `<div class="list">${list.map((p) => `<div class="row"><button>${badge(p)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [databaseOf(p), p.Environment].filter(Boolean).join(' · ') : engineOf(p).file ? p.Database : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
  <button id="new" class="primary push">${icon('plus')}New connection</button>`,
     )
     document.querySelectorAll<HTMLElement>('.list .row').forEach((row, i) => {
@@ -151,21 +149,24 @@ export function connections(
   }
   function edit(p: profiles.Profile, saved: boolean) {
     const checked = (b: boolean) => (b ? 'checked' : '')
-    const file = isSQLite(p)
+    const engine = engineOf(p)
+    const { file, ports } = engine
     show(
       saved ? 'Edit connection' : 'New connection',
       `<form autocomplete="off">
  <div class="row muted">${icon('db')}${
    saved
-     ? engineOf(p)
-     : '<select id="kind" aria-label="Engine"><option value="">PostgreSQL</option><option value="sqlite">SQLite</option><option value="clickhouse">ClickHouse</option></select>'
+     ? engine.name
+     : `<select id="kind" aria-label="Engine">${Object.entries(engines)
+         .map(([kind, { name }]) => `<option value="${kind}">${name}</option>`)
+         .join('')}</select>`
  }<button type="button" class="push" id="advanced">Edit advanced file ↗</button></div>
  ${
    file
      ? `<div class="formFile"><label>Database file<input id="db" required value="${h(p.Database)}"></label>
  <button type="button" id="choose" class="outline">Choose file…</button></div>`
      : `<div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
- <label>${isClickHouse(p) ? 'HTTP port' : 'Port'}<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
+ <label>${engine.portLabel}<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
  <label>Database<input id="db" required value="${h(p.Database)}"></label>
  <label>Username<input id="user" required value="${h(p.Username)}"></label>
  ${passwordField(p)}
@@ -209,11 +210,7 @@ export function connections(
       })
       $('hint').textContent =
         (file || now.TLS ? '' : 'TLS is off. Traffic is unencrypted. ') +
-        (safe.checked
-          ? 'Writes and imports are blocked.'
-          : isClickHouse(p)
-            ? 'Writes enabled. ClickHouse cannot roll them back.'
-            : 'Writes enabled. Statements outside a transaction commit automatically.')
+        (safe.checked ? 'Writes and imports are blocked.' : engine.writes)
       feedback.textContent = ''
     }
     const form = document.querySelector('form')!
@@ -229,18 +226,15 @@ export function connections(
       kind.value = p.Engine
       kind.onchange = async () => {
         const { Alias, Environment, Guard } = values()
-        const fresh = await api.NewProfile()
-        if (kind.value) fresh.Database = ''
-        if (kind.value === 'clickhouse')
-          Object.assign(fresh, { Port: 8443, Database: 'default', Username: 'default' })
+        const fresh = { ...(await api.NewProfile()), ...engines[kind.value].defaults }
         edit({ ...fresh, ID: p.ID, Engine: kind.value, Alias, Environment, Guard }, false)
         $('kind').focus()
       }
     }
-    if (isClickHouse(p))
+    if (ports)
       input('tls').onchange = () => {
         // Follow the usual ports. Keep any other one.
-        const [from, to] = input('tls').checked ? ['8123', '8443'] : ['8443', '8123']
+        const [to, from] = input('tls').checked ? ports : [...ports].reverse()
         if (input('port').value === from) input('port').value = to
       }
     if (file)
@@ -269,7 +263,7 @@ export function connections(
       if (action === 'test') {
         const i = await api.Test(profile, pass)
         feedback.textContent =
-          `Connected · ${engineOf(p)} ` +
+          `Connected · ${engine.name} ` +
           i.Version +
           ' · ' +
           i.Database +
