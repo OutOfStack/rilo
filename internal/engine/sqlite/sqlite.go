@@ -28,8 +28,12 @@ var (
 // The schema of the opened file. Others are attached.
 const mainSchema = "main"
 
-// Up to 64 MB per session, filled as data is read. The 2 MB default makes joins read the same pages repeatedly.
-const cacheSize = "PRAGMA cache_size = -65536"
+const (
+	// Up to 64 MB per session, filled as data is read. The 2 MB default makes joins read the same pages repeatedly.
+	setCacheSize = "PRAGMA cache_size = -65536"
+	// Opening reads nothing. The schema table shows whether this is a database.
+	queryVersion = "SELECT sqlite_version() FROM (SELECT count(*) FROM sqlite_schema)"
+)
 
 // Conn is one session on a database file.
 type Conn struct {
@@ -55,12 +59,11 @@ func Connect(_ context.Context, t profiles.Target) (*Conn, engine.Info, error) {
 	}
 	c := &Conn{db: db, guard: t.Guard}
 	if err = db.BusyTimeout(t.ConnectTimeout()); err == nil {
-		err = db.Exec(cacheSize)
+		err = db.Exec(setCacheSize)
 	}
 	if err == nil {
 		var version [][]string
-		// Opening reads nothing. The schema table shows whether this is a database.
-		if version, err = c.query("SELECT sqlite_version() FROM (SELECT count(*) FROM sqlite_schema)"); err == nil {
+		if version, err = c.query(queryVersion); err == nil {
 			info := engine.Info{Version: version[0][0], Database: filepath.Base(t.Database), Schema: mainSchema}
 			info.Latency = time.Since(start).Milliseconds()
 			return c, info, nil

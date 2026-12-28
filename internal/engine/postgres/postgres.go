@@ -41,6 +41,12 @@ var (
 	errServerRejected   = errors.New("PostgreSQL rejected connection")
 )
 
+const (
+	querySession  = "SELECT current_user, current_database(), COALESCE(current_schema(), '')"
+	beginReadOnly = "BEGIN READ ONLY"
+	rollback      = "ROLLBACK"
+)
+
 // Conn is one PostgreSQL session.
 type Conn struct {
 	pg      *pgx.Conn
@@ -87,7 +93,7 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 	if err != nil {
 		return nil, info, connectError(err, t.TLS)
 	}
-	err = c.QueryRow(ctx, "SELECT current_user, current_database(), COALESCE(current_schema(), '')").Scan(&info.User, &info.Database, &info.Schema)
+	err = c.QueryRow(ctx, querySession).Scan(&info.User, &info.Database, &info.Schema)
 	if err != nil || info.Database != t.Database {
 		closeConn(ctx, c)
 		return nil, info, errDatabaseMismatch
@@ -244,7 +250,7 @@ func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *eng
 		if !guardedRead.MatchString(sql) {
 			return results, where + "Read-only mode blocks writes. Only queries such as SELECT can run."
 		}
-		_, err := c.pg.Exec(ctx, "BEGIN READ ONLY")
+		_, err := c.pg.Exec(ctx, beginReadOnly)
 		if err == nil {
 			var result engine.Result
 			// The extended protocol accepts exactly one statement, so none can end this transaction and write.
@@ -255,7 +261,7 @@ func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *eng
 				note = "Only the first 100 statement results are shown."
 			}
 			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			_, rollbackErr := c.pg.Exec(clean, "ROLLBACK")
+			_, rollbackErr := c.pg.Exec(clean, rollback)
 			stop()
 			if rollbackErr != nil {
 				c.Close(ctx)

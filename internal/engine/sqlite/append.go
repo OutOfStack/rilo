@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// The table and columns are quoted names.
+const insertRow = "INSERT INTO %s (%s) VALUES (?%s)"
+
 // Append inserts every row or none. SQLite converts the text to the type of each column.
 func (c *Conn) Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (count int, err error) {
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
@@ -21,7 +24,7 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 			count, err = 0, errors.New(describe(err)) //nolint:err113 // The text comes from SQLite.
 		}
 	}()
-	stmt, _, err := c.db.Prepare("INSERT INTO " + table + " (" + strings.Join(columns, ",") + ") VALUES (?" + strings.Repeat(",?", len(columns)-1) + ")")
+	stmt, _, err := c.db.Prepare(fmt.Sprintf(insertRow, table, strings.Join(columns, ","), strings.Repeat(",?", len(columns)-1)))
 	if err != nil {
 		return 0, describeRow(0, err)
 	}

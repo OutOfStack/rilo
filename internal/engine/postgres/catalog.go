@@ -11,27 +11,15 @@ import (
 	"github.com/outofstack/rilo/internal/engine"
 )
 
-// Catalog returns user schemas and relations with their columns, including empty schemas.
-func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
-	rows, err := c.pg.Query(ctx, `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,''),
+const (
+	queryRelations = `SELECT n.nspname, coalesce(c.relname,''), coalesce(c.relkind::text,''),
  ARRAY(SELECT attname::text FROM pg_catalog.pg_attribute
  WHERE attrelid=c.oid AND attnum>0 AND NOT attisdropped ORDER BY attnum)
  FROM pg_catalog.pg_namespace n LEFT JOIN pg_catalog.pg_class c
  ON c.relnamespace=n.oid AND c.relkind IN ('r','p','v','m','f')
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
- AND has_schema_privilege(n.oid,'USAGE') ORDER BY 1,2`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[engine.Relation])
-}
-
-// Details reads catalog metadata and prepares a DDL draft when supported.
-func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details, error) {
-	var d engine.Details
-	name := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
-	var kind, view string
-	err := c.pg.QueryRow(ctx, `SELECT relkind::text,
+ AND has_schema_privilege(n.oid,'USAGE') ORDER BY 1,2`
+	queryObject = `SELECT relkind::text,
  ARRAY(SELECT quote_ident(attname)||' '||format_type(atttypid,atttypmod)
  FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attnum>0 AND NOT attisdropped ORDER BY attnum),
  ARRAY(SELECT quote_ident(attname) FROM pg_catalog.pg_attribute
@@ -49,7 +37,32 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
  WHERE conrelid=c.oid AND contype IN ('p','f','u','c','x') ORDER BY conname),
  ARRAY(SELECT pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index WHERE indrelid=c.oid),
  CASE WHEN relkind IN ('m','v') THEN pg_get_viewdef(c.oid,true) ELSE '' END
- FROM pg_catalog.pg_class c WHERE c.oid=to_regclass($1)`, name).Scan(&kind, &d.Fields, &d.Names, &d.Columns, &d.Constraints, &d.Indexes, &view)
+ FROM pg_catalog.pg_class c WHERE c.oid=to_regclass($1)`
+	// Sessions in this database without their query text.
+	querySessions = `SELECT pid, usename AS username, application_name AS application,
+ client_addr AS client, date_trunc('second',clock_timestamp()-backend_start) AS connected,
+ coalesce(state, 'restricted') AS state,
+ date_trunc('second',clock_timestamp()-state_change) AS "in state"
+ FROM pg_catalog.pg_stat_activity
+ WHERE datname=current_database() AND backend_type='client backend'
+ ORDER BY pid`
+)
+
+// Catalog returns user schemas and relations with their columns, including empty schemas.
+func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
+	rows, err := c.pg.Query(ctx, queryRelations)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[engine.Relation])
+}
+
+// Details reads catalog metadata and prepares a DDL draft when supported.
+func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details, error) {
+	var d engine.Details
+	name := pgx.Identifier{obj.Schema, obj.Name}.Sanitize()
+	var kind, view string
+	err := c.pg.QueryRow(ctx, queryObject, name).Scan(&kind, &d.Fields, &d.Names, &d.Columns, &d.Constraints, &d.Indexes, &view)
 	if err != nil {
 		return d, err
 	}
@@ -69,14 +82,5 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 
 // Activity lists client sessions visible to the connected role.
 func (c *Conn) Activity(ctx context.Context) engine.Outcome {
-	return c.run(ctx, []string{activitySQL}, 500, true)
+	return c.run(ctx, []string{querySessions}, 500, true)
 }
-
-// Sessions in this database without their query text.
-const activitySQL = `SELECT pid, usename AS username, application_name AS application,
- client_addr AS client, date_trunc('second',clock_timestamp()-backend_start) AS connected,
- coalesce(state, 'restricted') AS state,
- date_trunc('second',clock_timestamp()-state_change) AS "in state"
- FROM pg_catalog.pg_stat_activity
- WHERE datname=current_database() AND backend_type='client backend'
- ORDER BY pid`
