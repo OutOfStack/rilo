@@ -1,5 +1,5 @@
 import { basicSetup } from 'codemirror'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { HighlightStyle, language, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import { EditorState, Prec } from '@codemirror/state'
@@ -9,8 +9,17 @@ import type { engine } from './api'
 import { $, btn, input, icon, escape as h, modal, show } from './ui'
 import { scope, split } from './scope'
 import { changed, discard, settings } from './drafts'
-import { connections, databaseOf, engineOf, isSQLite, shortName, targetOf } from './connections'
+import {
+  connections,
+  databaseOf,
+  engineOf,
+  isClickHouse,
+  isSQLite,
+  shortName,
+  targetOf,
+} from './connections'
 import { catalog, reload, suggest } from './catalog'
+import { ClickHouse, keyword } from './clickhouse'
 import { table } from './results'
 
 interface Tab {
@@ -41,7 +50,8 @@ function range(s: EditorState) {
   let r = ranges.get(s)
   if (r === undefined) {
     const { from, to } = s.selection.main
-    ranges.set(s, (r = scope(s.doc.toString(), from, to)))
+    const clickhouse = s.facet(language) === ClickHouse.language
+    ranges.set(s, (r = scope(s.doc.toString(), from, to, clickhouse)))
   }
   return r
 }
@@ -92,12 +102,13 @@ function createTab(
   title = '',
   id = Date.now() + '-' + crypto.getRandomValues(new Uint32Array(1))[0],
 ): Tab {
-  const dialect = isSQLite(db.profile(profileID)) ? SQLite : PostgreSQL
+  const p = db.profile(profileID)
+  const dialect = isSQLite(p) ? SQLite : isClickHouse(p) ? ClickHouse : PostgreSQL
   const state = EditorState.create({
     doc,
     extensions: [
       extensions,
-      sql({ dialect }),
+      sql({ dialect, keywordCompletion: dialect === ClickHouse ? keyword : undefined }),
       dialect.language.data.of({ autocomplete: suggest(() => db.live.get(profileID), dialect) }),
       profileID ? placeholder('Write SQL here…') : EditorState.readOnly.of(true),
     ],
@@ -333,13 +344,14 @@ async function execute(text: string, label: string, from?: number) {
   renderResults()
   const p = db.profile(tab.profileID)
   const connection = db.live.get(tab.profileID)!
-  // PostgreSQL guards one statement at a time. SQLite separates statements itself.
-  const statements = p?.Guard && !isSQLite(p) ? split(text) : [text]
+  // PostgreSQL guards one statement at a time. ClickHouse accepts only one. SQLite separates them itself.
+  const clickhouse = isClickHouse(p)
+  const statements = clickhouse || (p?.Guard && !isSQLite(p)) ? split(text, clickhouse) : [text]
   try {
     tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
     tab.index = 0
     tab.source = { doc, sql: text, from, label }
-    tab.altered ||= /\b(create|alter|drop)\b/i.test(text)
+    tab.altered ||= /\b(create|alter|drop|rename|attach|detach)\b/i.test(text)
     // The object list has its own session, which sees a change only once it is committed.
     if (tab.altered && tab.out.Tx === 'I') {
       tab.altered = false
@@ -401,7 +413,11 @@ async function activity(button: HTMLButtonElement) {
     'Activity · ' + $('database').textContent,
     '<div class="wideTable">' +
       table(out.Results![0]) +
-      '</div><div class="row"><p>Current client sessions visible to your role. Rilo uses a separate session for metadata.</p><button id="reload" class="outline push">Refresh</button></div>',
+      '</div><div class="row"><p>' +
+      (isClickHouse(db.profile(current.profileID))
+        ? 'Queries running on this server.'
+        : 'Current client sessions visible to your role. Rilo uses a separate session for metadata.') +
+      '</p><button id="reload" class="outline push">Refresh</button></div>',
   )
   const reload = btn('reload')
   reload.onclick = () => activity(reload)
@@ -427,7 +443,9 @@ function focusProfile(id: string) {
     newTab(
       isSQLite(db.profile(id))
         ? 'SELECT sqlite_version();'
-        : 'SELECT current_database(), current_user;',
+        : isClickHouse(db.profile(id))
+          ? 'SELECT version(), currentUser(), currentDatabase();'
+          : 'SELECT current_database(), current_user;',
       '',
       false,
       id,
@@ -455,7 +473,7 @@ function selectDatabase() {
   const next = c?.Token || ''
   if (token !== next || !current.profileID) {
     token = next
-    catalog(c, p?.Guard ?? true, (sql, title, run) => {
+    catalog(c, p?.Guard ?? true, isClickHouse(p), (sql, title, run) => {
       if (token === next) newTab(sql, title, run)
     })
   }

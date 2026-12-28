@@ -9,7 +9,6 @@ const filter = input('filter'),
   tree = $('tree'),
   actions = $('actions'),
   split = $('split')
-const qualified = (o: engine.Relation) => quote(o.Schema) + '.' + quote(o.Name)
 
 const catalogs = new WeakMap<app.Connection, Promise<engine.Relation[] | null>>()
 let shown: { connection?: app.Connection; refresh: (again?: unknown) => Promise<void> }
@@ -33,10 +32,13 @@ export const suggest =
 export function catalog(
   connection: app.Connection | undefined,
   guard: boolean,
+  clickhouse: boolean,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
   actions.hidePopover()
   const token = connection?.Token || ''
+  const qualified = (o: engine.Relation) =>
+    quote(o.Schema, clickhouse) + '.' + quote(o.Name, clickhouse)
   let items: engine.Relation[] = []
   const expanded = new Set([connection?.Info.Schema || ''])
   let selected: engine.Relation | undefined
@@ -211,7 +213,7 @@ export function catalog(
       // In SQLite, false can be the name of a column.
       queries.set(
         'UPDATE',
-        `UPDATE ${name}\nSET ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE 1 = 0;`,
+        `${clickhouse ? `ALTER TABLE ${name}\nUPDATE` : `UPDATE ${name}\nSET`} ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE 1 = 0;`,
       )
       queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE 1 = 0;')
     }

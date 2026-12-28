@@ -17,7 +17,7 @@ import {
   test,
   write,
 } from './app.ts'
-import type { ConnectionOptions, Rilo } from './app.ts'
+import type { ConnectionOptions, Rilo, Server } from './app.ts'
 
 const dialog = (page: Page) => page.locator('#modal')
 const feedback = (page: Page) => page.locator('#feedback')
@@ -636,6 +636,176 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     await page.locator('#run').click()
     await button(page, 'Cancel').click()
     await expect(alert(page)).toHaveText('Statement cancelled.')
+  })
+})
+
+test.describe('ClickHouse', () => {
+  test.skip(
+    !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_CLICKHOUSE_PORT,
+    'Needs a ClickHouse server',
+  )
+
+  async function form(page: Page, server: Server) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('ClickHouse')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Use TLS').uncheck()
+    await editor.getByLabel('HTTP port').fill(String(server.port))
+    await editor.locator('#password').fill(server.password)
+    return editor
+  }
+  async function open(page: Page, server: Server, readOnly = false) {
+    const editor = await form(page, server)
+    await editor.getByLabel('Read-only mode').setChecked(readOnly)
+    await button(editor, 'Save & connect').click()
+    await expect(dialog(page)).toBeHidden()
+    await expect(page.locator('#status')).toContainText('ClickHouse')
+  }
+  async function script(page: Page, sql: string) {
+    await write(page, sql)
+    await page.locator('#script').click()
+    await button(dialog(page), 'Run script').click()
+    await expect(page.locator('#count')).toHaveText(/\d+ ms/)
+  }
+  /** Recreates the rilo_ui database. */
+  async function seedClickHouse(page: Page) {
+    await script(
+      page,
+      `DROP DATABASE IF EXISTS rilo_ui SYNC;
+CREATE DATABASE rilo_ui;
+CREATE TABLE rilo_ui.items (id UInt32, name String, note Nullable(String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO rilo_ui.items VALUES (1, 'bolt', NULL), (2, 'nut; it\\'s', '');
+CREATE VIEW rilo_ui.names AS SELECT name FROM rilo_ui.items;`,
+    )
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveCount(5)
+    await page.locator('#tree .schema').filter({ hasText: 'rilo_ui' }).click()
+  }
+
+  test('CH-01 offers the usual ports, tests and connects', async ({ page, clickhouse }) => {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('ClickHouse')
+    await expect(editor.getByLabel('Database')).toHaveValue('default')
+    await expect(editor.getByLabel('Username')).toHaveValue('default')
+    const port = editor.getByLabel('HTTP port')
+    await expect(port).toHaveValue('8443')
+    await editor.getByLabel('Use TLS').uncheck()
+    await expect(port).toHaveValue('8123')
+    await editor.getByLabel('Use TLS').check()
+    await expect(port).toHaveValue('8443')
+    await port.fill(String(clickhouse.port))
+    await editor.getByLabel('Use TLS').uncheck()
+    await expect(port).toHaveValue(String(clickhouse.port))
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.locator('#password').fill(clickhouse.password)
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(
+      /^Connected · ClickHouse \d+\.\S+ · default as default · \d+ ms$/,
+    )
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^ClickHouse \d+\.\S+ · .+ · Unencrypted$/)
+    await expect(page.locator('#databases').getByLabel('ClickHouse, connected')).toBeVisible()
+    await run(page)
+    expect((await rows(page))[0].slice(1)).toEqual(['default', 'default'])
+    await button(page, 'Activity').click()
+    await expect(dialog(page)).toContainText('Queries running on this server.')
+  })
+
+  test('CH-02 a failed connection explains why', async ({ page, clickhouse }) => {
+    const editor = await form(page, clickhouse)
+    await editor.locator('#password').fill('wrong')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('authentication failed')
+    await editor.locator('#password').fill(clickhouse.password)
+    await editor.getByLabel('Database').fill('missing')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('database does not exist')
+    await editor.getByLabel('Use TLS').check()
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('usually 8443 with TLS or 8123 without')
+    await expect(page.locator('#status')).toHaveText('Disconnected')
+  })
+
+  test('CH-03 browses, suggests and imports', async ({ page, rilo, clickhouse }) => {
+    await open(page, clickhouse)
+    await seedClickHouse(page)
+    await expect(page.locator('#tree .object')).toHaveText(['items', 'namesV'])
+    await page.getByRole('button', { name: 'items, table' }).dblclick()
+    await expect(page.locator('#grid tbody tr')).toHaveCount(2)
+    expect(await rows(page)).toEqual([
+      ['1', 'bolt', 'NULL'],
+      ['2', "nut; it's", ''],
+    ])
+    await button(page, 'Actions for items').click()
+    await button(page, 'Details…').click()
+    for (const text of ['"note" Nullable(String)', 'ORDER BY (id)'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Actions for items').click()
+    await button(page, 'Generate SQL…').click()
+    await button(dialog(page), 'UPDATE').click()
+    await expect(page.locator('.cm-content')).toContainText('ALTER TABLE "rilo_ui"."items"UPDATE')
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM rilo_ui.items x WHERE x.')
+    await expect(page.locator('.cm-tooltip-autocomplete li')).toHaveText([
+      'iditems',
+      'nameitems',
+      'noteitems',
+    ])
+
+    const csv = join(rilo.dir, 'rows.csv')
+    writeFileSync(csv, 'id,name\n3,"tab\there"\n4,\n')
+    rilo.pick(csv)
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('2 rows appended')
+    expect(rilo.asked()).toContain('without a transaction')
+    await button(dialog(page), 'Close').click()
+    writeFileSync(csv, 'id,name\n5,new\nx,bad\n')
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('data row 2: column id')
+    await button(dialog(page), 'Close').click()
+    expect(await value(page, 'SELECT count() FROM rilo_ui.items;')).toBe('4')
+  })
+
+  test('CH-04 read-only mode refuses every write', async ({ page, clickhouse }) => {
+    await open(page, clickhouse, true)
+    await run(page, 'CREATE TABLE refused (id Int8) ENGINE = Memory;')
+    await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    for (const sql of [
+      "WITH 1 AS x INSERT INTO FUNCTION null('a Int8') SELECT x;",
+      'SET readonly = 0;',
+    ]) {
+      await run(page, sql)
+      await expect(alert(page)).toContainText('READONLY')
+    }
+    expect(await value(page, 'SELECT 1 SETTINGS max_threads = 1;')).toBe('1')
+  })
+
+  test('CH-05 keeps settings in the tab, reports errors and cancels', async ({
+    page,
+    clickhouse,
+  }) => {
+    await open(page, clickhouse)
+    await script(
+      page,
+      "SET max_threads = 3;\nSELECT getSetting('max_threads'); # it's set\nSELECT nope;\nSELECT 2;",
+    )
+    await expect(alert(page)).toHaveText(
+      /^Statement 3: 47 · .+\(UNKNOWN_IDENTIFIER\)\. Earlier statements ran\.$/,
+    )
+    await expect(page.locator('#sets option')).toHaveText(['1 · SET', '2 · SELECT 1'])
+    expect(await value(page, "SELECT getSetting('max_threads');")).toBe('3')
+    await expect(page.locator('#commit')).toBeHidden()
+    await write(page, 'SELECT sum(sipHash64(number)) FROM system.numbers;')
+    await page.locator('#run').click()
+    await button(page, 'Cancel').click()
+    await expect(alert(page)).toHaveText('Statement cancelled.')
+    expect(await value(page, "SELECT getSetting('max_threads');")).toBe('3')
   })
 })
 

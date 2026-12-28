@@ -1,6 +1,7 @@
 import { syntaxTree } from '@codemirror/language'
 import { SQLite, keywordCompletionSource } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
+import { ClickHouse } from './clickhouse.ts'
 import type { EditorState } from '@codemirror/state'
 import type { engine } from './api'
 
@@ -20,8 +21,17 @@ const reserved = new Set(
   values variadic verbose when where window with`.split(/\s+/),
 )
 
-/** Quotes a name, whether it needs it or not. */
-export const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"'
+// Words that would otherwise look like the alias of the table before them.
+const reservedClickHouse = new Set([
+  ...reserved,
+  ...'anti asof final format global interpolate paste prewhere qualify sample semi settings'.split(
+    ' ',
+  ),
+])
+
+/** Quotes a name, whether it needs it or not. ClickHouse reads backslashes in it as escapes. */
+export const quote = (name: string, clickhouse = false, mark = '"') =>
+  mark + (clickhouse ? name.replaceAll('\\', '\\\\') : name).replaceAll(mark, mark + mark) + mark
 
 export const kindOf = (o: engine.Relation) =>
   o.Kind === 'v' ? 'view' : o.Kind === 'm' ? 'materialized view' : 'table'
@@ -36,13 +46,22 @@ export function relations(items: engine.Relation[], defaultSchema: string, diale
 }
 
 function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDialect): Source {
-  // PostgreSQL folds unquoted names to lower case. SQLite ignores case.
+  const clickhouse = dialect === ClickHouse
+  const words = clickhouse ? reservedClickHouse : reserved
+  // PostgreSQL folds unquoted names to lower case. SQLite ignores case. ClickHouse keeps it.
   const fold = (name: string) => (dialect === SQLite ? name.toLowerCase() : name)
   const written = (name: string) =>
-    /^[a-z_][a-z_\d]*$/.test(fold(name)) && !reserved.has(fold(name)) ? name : quote(name)
+    /^[a-z_][a-z_\d]*$/.test(clickhouse ? name.toLowerCase() : fold(name)) &&
+    !words.has(name.toLowerCase())
+      ? name
+      : quote(name, clickhouse)
   /** Reads a name as written in SQL. */
-  const parse = (text: string) =>
-    text[0] === '"' ? fold(text.slice(1, -1).replaceAll('""', '"')) : text.toLowerCase()
+  const parse = (text: string) => {
+    const mark = text[0]
+    if (mark !== '"' && mark !== '`') return clickhouse ? text : text.toLowerCase()
+    const inner = text.slice(1, -1).replaceAll(mark + mark, mark)
+    return fold(clickhouse ? inner.replace(/\\(.)/g, '$1') : inner)
+  }
   const option = (label: string, type: string, detail: string, boost = 0, prefix = '') => ({
     label,
     type,
@@ -95,7 +114,7 @@ function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDial
     const named = (n: typeof node | null) =>
       n &&
       (n.name.endsWith('Identifier') ||
-        (/^(Keyword|Type|Builtin)$/.test(n.name) && !reserved.has(text(n).toLowerCase())))
+        (/^(Keyword|Type|Builtin)$/.test(n.name) && !words.has(text(n).toLowerCase())))
     function visit(parent: typeof node, clause = '') {
       let last = clause,
         query = false
@@ -105,7 +124,7 @@ function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDial
         const expected = beforeTable.test(clause) && (last === clause || last === ',')
         // Joins can be in parentheses. USING (a, b) after a join lists columns.
         if (n.name === 'Parens') visit(n, expected && clause !== 'using' ? clause : '')
-        else if (n.name === 'Keyword' && word !== 'as' && reserved.has(word)) {
+        else if (n.name === 'Keyword' && word !== 'as' && words.has(word)) {
           query ||= /^(select|update|delete)$/.test(word)
           // Not the FROM of substring(a FROM b) or IS DISTINCT FROM.
           clause = word === 'from' && (!query || last === 'distinct') ? '' : word
@@ -131,8 +150,9 @@ function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDial
     if (/String|Comment/.test(node.name)) return null
     const text = state.sliceDoc(Math.max(0, pos - 300), pos)
     const quoted = node.name === 'QuotedIdentifier'
+    const mark = quoted ? state.sliceDoc(node.from, node.from + 1) : '"'
     // The name is finished once its closing quote is typed.
-    if (quoted && !explicit && pos === node.to && pos - node.from > 1 && text.endsWith('"'))
+    if (quoted && !explicit && pos === node.to && pos - node.from > 1 && text.endsWith(mark))
       return null
     const from = quoted ? node.from : pos - /[\p{L}\w$]*$/u.exec(text)![0].length
     const before = state.sliceDoc(Math.max(0, from - 300), from)
@@ -158,19 +178,19 @@ function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDial
     }
     if (!quoted) return { from, options, validFor: /^[\p{L}\w$]*$/u }
     // The editor adds the closing quote by itself.
-    const to = state.sliceDoc(pos, pos + 1) === '"' ? pos + 1 : pos
+    const to = state.sliceDoc(pos, pos + 1) === mark ? pos + 1 : pos
     return {
       from,
       to,
       options: options.map((o) => {
-        const label = quote(o.label)
+        const label = quote(o.label, clickhouse, mark)
         return { ...o, label, displayLabel: o.label, apply: o.prefix + label }
       }),
-      validFor: /^"[^"]*"?$/,
+      validFor: mark === '"' ? /^"[^"]*"?$/ : /^`[^`]*`?$/,
     }
   }
 }
 const beforeTable = /^(from|join|into|update|table|only|lateral|using)$/i
 // One name in SQL, and the dotted names before the one that is being typed.
-const name = /"(?:[^"]|"")*"|[\p{L}\w$]+/gu
-const parents = /(?:(?:"(?:[^"]|"")*"|[\p{L}\w$]+)\s*\.\s*)*$/u
+const name = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|[\p{L}\w$]+/gu
+const parents = /(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|[\p{L}\w$]+)\s*\.\s*)*$/u

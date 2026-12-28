@@ -11,7 +11,7 @@ description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Pl
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against a real PostgreSQL server. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against real PostgreSQL and ClickHouse servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -119,6 +119,18 @@ The tests create the database files with Node's own SQLite.
 | LITE-03 | Preview a table, open **Details**, type an alias and a dot, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The columns are suggested. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
 | LITE-04 | In read-only mode run `DELETE` and `WITH … DELETE`. | Both are refused, **Import CSV** is disabled and the file is unchanged. |
 | LITE-05 | Run a `CREATE TRIGGER` with the cursor in it. Select a missing column. Cancel an endless query. | The whole trigger runs as L1–4. The error shows position 8. **Statement cancelled.** |
+
+### ClickHouse
+
+These start a second container, `rilo-ui-test-clickhouse`, from `clickhouse-server:26.8-alpine`. To use an existing server, set `RILO_TEST_CLICKHOUSE_PORT` to its HTTP port and `RILO_TEST_CLICKHOUSE_PASSWORD` to the password of `default`. The tests drop and recreate the `rilo_ui` database. They are skipped when only `RILO_TEST_PORT` is set.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| CH-01 | Choose **ClickHouse**. Toggle **Use TLS** with the usual port, then with another. Test, connect, run the starter query and open **Activity**. | The port follows TLS between 8443 and 8123 and another port stays. Badge and footer show ClickHouse. Activity lists running queries. |
+| CH-02 | Connect with a wrong password, a missing database and TLS against a non-TLS port. | Each shows its own reason. The last one names the usual ports. Rilo stays disconnected. |
+| CH-03 | Preview a table, open **Details**, generate UPDATE, type an alias and a dot, import 2 valid rows, then a file with a bad number. | Details lists types and keys. The draft is `ALTER TABLE … UPDATE`. The columns are suggested. The question says there is no transaction. The bad file names data row 2 and column id and adds nothing. |
+| CH-04 | In read-only mode run `CREATE`, `WITH … INSERT INTO FUNCTION`, `SET readonly = 0` and a query with `SETTINGS`. | The first three are refused. The query runs. |
+| CH-05 | Run a script with `SET`, a `#` comment and a missing column. Read the setting again. Cancel an endless query and read it once more. | The error names statement 3 and code 47, and the fourth does not run. The setting lasts in the tab, also after **Statement cancelled.** |
 
 ### Objects
 

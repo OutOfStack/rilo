@@ -10,11 +10,30 @@ import (
 
 var errObjectMissing = errors.New("object no longer exists. Refresh the list")
 
+const (
+	queryRelations = `SELECT name, iif(type='view','v','r') FROM pragma_table_list
+ WHERE schema='main' AND type IN ('table','view','virtual') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`
+	queryColumns   = "SELECT name FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid"
+	queryObjectDDL = "SELECT sql FROM main.sqlite_schema WHERE name=? AND type IN ('table','view')"
+	// hidden is 2 or 3 for generated columns and 1 for the hidden columns of a virtual table.
+	queryObjectColumns = `SELECT name, rtrim(' '||type), hidden, iif(hidden>1,' GENERATED ALWAYS','')||
+ coalesce(' DEFAULT '||dflt_value,'')||iif("notnull",' NOT NULL','')
+ FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid`
+	queryObjectConstraints = `SELECT 'PRIMARY KEY ('||group_concat(format('"%w"',name),', ' ORDER BY pk)||')'
+ FROM pragma_table_info(?1,'main') WHERE pk HAVING count(*)
+ UNION ALL SELECT 'UNIQUE ('||(SELECT group_concat(format('"%w"',name),', ' ORDER BY seqno) FROM pragma_index_info(l.name,'main'))||')'
+ FROM pragma_index_list(?1,'main') l WHERE origin='u'
+ UNION ALL SELECT format('FOREIGN KEY (%s) REFERENCES "%w"',group_concat(format('"%w"',"from"),', ' ORDER BY seq),"table")||
+ coalesce(' ('||group_concat(format('"%w"',"to"),', ' ORDER BY seq)||')','')||
+ iif(on_update='NO ACTION','',' ON UPDATE '||on_update)||iif(on_delete='NO ACTION','',' ON DELETE '||on_delete)
+ FROM pragma_foreign_key_list(?1,'main') GROUP BY id`
+	queryObjectIndexes = "SELECT sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name"
+)
+
 // Catalog lists the tables and views of the file with their columns.
 func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
-	rows, err := c.query(`SELECT name, iif(type='view','v','r') FROM pragma_table_list
- WHERE schema='main' AND type IN ('table','view','virtual') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
+	rows, err := c.query(queryRelations)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +42,7 @@ func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 	for _, r := range rows {
 		o := engine.Relation{Schema: mainSchema, Name: r[0], Kind: r[1]}
 		// A view of a dropped table has no readable columns. Keep listing the rest.
-		columns, _ := c.query("SELECT name FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid", o.Name)
+		columns, _ := c.query(queryColumns, o.Name)
 		for _, column := range columns {
 			o.Columns = append(o.Columns, column[0])
 		}
@@ -36,7 +55,7 @@ func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details, error) {
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
 	var d engine.Details
-	ddl, err := c.query("SELECT sql FROM main.sqlite_schema WHERE name=? AND type IN ('table','view')", obj.Name)
+	ddl, err := c.query(queryObjectDDL, obj.Name)
 	if err != nil {
 		return d, err
 	}
@@ -44,10 +63,7 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 		return d, errObjectMissing
 	}
 	d.DDL = ddl[0][0] + ";"
-	// hidden is 2 or 3 for generated columns and 1 for the hidden columns of a virtual table.
-	columns, err := c.query(`SELECT name, rtrim(' '||type), hidden, iif(hidden>1,' GENERATED ALWAYS','')||
- coalesce(' DEFAULT '||dflt_value,'')||iif("notnull",' NOT NULL','')
- FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid`, obj.Name)
+	columns, err := c.query(queryObjectColumns, obj.Name)
 	if err != nil {
 		return d, err
 	}
@@ -63,15 +79,8 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 		list *[]string
 		sql  string
 	}{
-		{&d.Constraints, `SELECT 'PRIMARY KEY ('||group_concat(format('"%w"',name),', ' ORDER BY pk)||')'
- FROM pragma_table_info(?1,'main') WHERE pk HAVING count(*)
- UNION ALL SELECT 'UNIQUE ('||(SELECT group_concat(format('"%w"',name),', ' ORDER BY seqno) FROM pragma_index_info(l.name,'main'))||')'
- FROM pragma_index_list(?1,'main') l WHERE origin='u'
- UNION ALL SELECT format('FOREIGN KEY (%s) REFERENCES "%w"',group_concat(format('"%w"',"from"),', ' ORDER BY seq),"table")||
- coalesce(' ('||group_concat(format('"%w"',"to"),', ' ORDER BY seq)||')','')||
- iif(on_update='NO ACTION','',' ON UPDATE '||on_update)||iif(on_delete='NO ACTION','',' ON DELETE '||on_delete)
- FROM pragma_foreign_key_list(?1,'main') GROUP BY id`},
-		{&d.Indexes, "SELECT sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name"},
+		{&d.Constraints, queryObjectConstraints},
+		{&d.Indexes, queryObjectIndexes},
 	} {
 		rows, err := c.query(part.sql, obj.Name)
 		if err != nil {

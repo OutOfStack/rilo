@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -29,7 +28,6 @@ const (
 
 var (
 	errClientDefaults   = errors.New("invalid PostgreSQL client defaults")
-	errInvalidCA        = errors.New("ca_file contains no valid PEM certificates")
 	errDatabaseMismatch = errors.New("could not verify the connected database")
 	errDatabaseMissing  = errors.New("database does not exist")
 	errCertificate      = errors.New("TLS certificate verification failed. Check host and advanced ca_file")
@@ -39,6 +37,12 @@ var (
 	errConnection       = errors.New("connection failed. Check host and port")
 	errAuthentication   = errors.New("authentication failed")
 	errServerRejected   = errors.New("PostgreSQL rejected connection")
+)
+
+const (
+	querySession  = "SELECT current_user, current_database(), COALESCE(current_schema(), '')"
+	beginReadOnly = "BEGIN READ ONLY"
+	rollback      = "ROLLBACK"
 )
 
 // Conn is one PostgreSQL session.
@@ -64,13 +68,8 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 	cfg.ConnectTimeout = t.ConnectTimeout()
 	cfg.MaxProtocolMessageBodyLen = 32 << 20
 	if t.TLS {
-		cfg.TLSConfig = &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12}
-		if t.CAFile != "" {
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(t.CA) {
-				return nil, info, errInvalidCA
-			}
-			cfg.TLSConfig.RootCAs = roots
+		if cfg.TLSConfig, err = t.TLSConfig(); err != nil {
+			return nil, info, err
 		}
 	}
 	cfg.RuntimeParams = map[string]string{"application_name": t.Postgres.Application, "client_encoding": "UTF8", "standard_conforming_strings": "on"}
@@ -87,7 +86,7 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 	if err != nil {
 		return nil, info, connectError(err, t.TLS)
 	}
-	err = c.QueryRow(ctx, "SELECT current_user, current_database(), COALESCE(current_schema(), '')").Scan(&info.User, &info.Database, &info.Schema)
+	err = c.QueryRow(ctx, querySession).Scan(&info.User, &info.Database, &info.Schema)
 	if err != nil || info.Database != t.Database {
 		closeConn(ctx, c)
 		return nil, info, errDatabaseMismatch
@@ -201,7 +200,7 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 			out.Error = "Finish the current transaction first."
 			return out
 		}
-		out.Results, out.Error = c.runGuarded(ctx, statements, preview)
+		c.runGuarded(ctx, statements, preview, &out)
 		return out
 	}
 	var err error
@@ -210,11 +209,7 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 	for multi.NextResult() {
 		var result engine.Result
 		result, err = c.read(preview, multi.ResultReader())
-		if len(out.Results) < engine.MaxResults {
-			out.Results = append(out.Results, result)
-		} else {
-			out.Error = "Only the first 100 statement results are shown."
-		}
+		out.Add(result)
 		if err != nil {
 			break
 		}
@@ -233,40 +228,35 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 }
 
 // runGuarded gives every statement its own read-only transaction and stops at the first error.
-func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *engine.Preview) ([]engine.Result, string) {
-	var results []engine.Result
-	note := ""
+func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *engine.Preview, out *engine.Outcome) {
 	for i, sql := range statements {
 		where := ""
 		if len(statements) > 1 {
 			where = fmt.Sprintf("Statement %d: ", i+1)
 		}
 		if !guardedRead.MatchString(sql) {
-			return results, where + "Read-only mode blocks writes. Only queries such as SELECT can run."
+			out.Error = where + "Read-only mode blocks writes. Only queries such as SELECT can run."
+			return
 		}
-		_, err := c.pg.Exec(ctx, "BEGIN READ ONLY")
+		_, err := c.pg.Exec(ctx, beginReadOnly)
 		if err == nil {
 			var result engine.Result
 			// The extended protocol accepts exactly one statement, so none can end this transaction and write.
 			result, err = c.read(preview, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil))
-			if len(results) < engine.MaxResults {
-				results = append(results, result)
-			} else {
-				note = "Only the first 100 statement results are shown."
-			}
+			out.Add(result)
 			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			_, rollbackErr := c.pg.Exec(clean, "ROLLBACK")
+			_, rollbackErr := c.pg.Exec(clean, rollback)
 			stop()
 			if rollbackErr != nil {
 				c.Close(ctx)
-				return results, "" // The caller reports the lost session.
+				return // The caller reports the lost session.
 			}
 		}
 		if err != nil {
-			return results, where + runError(ctx, err)
+			out.Error = where + runError(ctx, err)
+			return
 		}
 	}
-	return results, note
 }
 
 func runError(ctx context.Context, err error) string {

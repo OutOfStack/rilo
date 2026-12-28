@@ -1,4 +1,4 @@
-// Starts the real Rilo backend and a disposable PostgreSQL for the UI tests.
+// Starts the real Rilo backend and disposable database servers for the UI tests.
 import { test as base, expect, chromium } from '@playwright/test'
 import type { Browser, Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-interface Server {
+export interface Server {
   port: number
   password: string
   stop(): void
@@ -53,38 +53,46 @@ function engine() {
   throw Error('Start Podman or Docker, or set RILO_TEST_PORT to a disposable PostgreSQL.')
 }
 
-async function container(id = 'rilo-ui-test') {
+const password = 'rilo-disposable'
+const images = {
+  postgres: {
+    run: ['-e', 'POSTGRES_PASSWORD=' + password, 'docker.io/library/postgres:18-alpine'],
+    port: '5432',
+    ready: (ip: string) => ['pg_isready', '-h', ip],
+  },
+  clickhouse: {
+    run: [
+      '-e',
+      'CLICKHOUSE_PASSWORD=' + password,
+      'docker.io/clickhouse/clickhouse-server:26.8-alpine',
+    ],
+    port: '8123',
+    ready: (ip: string) => ['wget', '-qO', '/dev/null', `http://${ip}:8123/ping`],
+  },
+}
+
+async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postgres') {
   const cli = engine()
-  const password = 'rilo-disposable'
+  const image = images[kind]
   const remove = () => execFileSync(cli, ['rm', '-f', id], { stdio: 'ignore' })
   try {
     // An interrupted run leaves its container behind.
     remove()
   } catch {}
-  execFileSync(
-    cli,
-    [
-      'run',
-      '-d',
-      '--name',
-      id,
-      '-e',
-      'POSTGRES_PASSWORD=' + password,
-      'docker.io/library/postgres:18-alpine',
-    ],
-    { stdio: ['ignore', 'ignore', 'inherit'] },
-  )
+  execFileSync(cli, ['run', '-d', '--name', id, ...image.run], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
   try {
     // The image trusts container loopback, so connect to its own address to require the password.
     const ip = execFileSync(cli, ['exec', id, 'hostname', '-i'], { encoding: 'utf8' })
       .trim()
       .split(' ')[0]
     await expect(() =>
-      execFileSync(cli, ['exec', id, 'pg_isready', '-h', ip], { stdio: 'ignore' }),
+      execFileSync(cli, ['exec', id, ...image.ready(ip)], { stdio: 'ignore' }),
     ).toPass({ timeout: 60_000, intervals: [500] })
     // Published ports are unreachable from Windows on some Podman setups. Tunnel through exec instead.
     const tunnel = createServer((socket) => {
-      const nc = spawn(cli, ['exec', '-i', id, 'nc', ip, '5432'], {
+      const nc = spawn(cli, ['exec', '-i', id, 'nc', ip, image.port], {
         stdio: ['pipe', 'pipe', 'ignore'],
       })
       socket.pipe(nc.stdin)
@@ -172,10 +180,27 @@ export function call(page: Page, method: string, ...args: unknown[]) {
   )
 }
 
+/** One database per run: prefix_PORT names an existing one, otherwise start a container. */
+const database =
+  (prefix: string, start: () => Promise<Server>) =>
+  // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
+  async ({}, use: (db: Server) => Promise<void>) => {
+    const port = process.env[prefix + '_PORT']
+    const db = port
+      ? { port: Number(port), password: process.env[prefix + '_PASSWORD'] ?? '', stop() {} }
+      : await start()
+    await use(db)
+    db.stop()
+  }
+
 export const test = base.extend<
   { rilo: Rilo },
-  { server: Server; tlsServer: Server & { ca: string } }
+  { server: Server; tlsServer: Server & { ca: string }; clickhouse: Server }
 >({
+  clickhouse: [
+    database('RILO_TEST_CLICKHOUSE', () => container('rilo-ui-test-clickhouse', 'clickhouse')),
+    { scope: 'worker', timeout: 180_000 },
+  ],
   // Started only for the tests that ask for it.
   tlsServer: [
     // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
@@ -186,17 +211,7 @@ export const test = base.extend<
     },
     { scope: 'worker', timeout: 180_000 },
   ],
-  // One database per run: RILO_TEST_PORT names an existing one, otherwise start a container.
-  server: [
-    // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured argument.
-    async ({}, use) => {
-      const { RILO_TEST_PORT: port, RILO_TEST_PASSWORD: password = '' } = process.env
-      const db = port ? { port: Number(port), password, stop() {} } : await container()
-      await use(db)
-      db.stop()
-    },
-    { scope: 'worker', timeout: 180_000 },
-  ],
+  server: [database('RILO_TEST', () => container()), { scope: 'worker', timeout: 180_000 }],
   // A fresh Rilo per test. Profiles, drafts and WebView2 data stay in a temporary folder.
   rilo: [
     async ({ server }, use) => {

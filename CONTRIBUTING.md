@@ -26,6 +26,8 @@ All builds share your saved connections and drafts. Run `make launch-clean` to s
 
 The build generates Wails bindings and embeds the compiled frontend in the executable. It also copies [the usage guide](skills/rilo/SKILL.md) into the package. The Windows executable needs its adjacent `skills` directory. On macOS the guide lives under `Contents/Resources/skills/rilo` in the app bundle.
 
+The package also includes [the license](LICENSE) and `THIRD-PARTY-NOTICES.txt` with the licenses of the Go and npm dependencies. [notices.ts](build/notices.ts) writes the notices during the build, and fails if a new dependency has no license file.
+
 ## Release
 
 Publish a GitHub release with a tag such as `v0.1.0`. The [release workflow](.github/workflows/release.yml) builds that tag and attaches `Rilo-0.1.0-windows-x64-setup.exe` to the release. The installer is not signed.
@@ -36,13 +38,13 @@ To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) a
 
 - [main.go](main.go) embeds the frontend and wires the application into Wails.
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
-- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler.
+- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP.
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
 ## Lint and test
 
-Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL integration test is opt-in. The SQLite tests use temporary files and always run.
+Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL and ClickHouse integration tests are opt-in. The SQLite tests use temporary files and always run.
 
 Before linting a clean checkout, run `make build` to install frontend dependencies and generate the embedded assets and Wails bindings.
 
@@ -53,18 +55,24 @@ make test
 make lint
 ```
 
-[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL integration test and the UI tests.
+[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL and ClickHouse integration tests and the UI tests.
 
-On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against a disposable PostgreSQL container. That page also lists the cases to check by hand.
+On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL and ClickHouse containers. That page also lists the cases to check by hand.
 
 The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run TestPostgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
+
+The [ClickHouse test](internal/app/clickhouse_test.go) runs only with `RILO_TEST_CLICKHOUSE_PORT` set to the HTTP port of a disposable server without TLS on loopback. Set `RILO_TEST_CLICKHOUSE_PASSWORD` for the `default` user, which needs access management. Run `go test -count=1 -run ClickHouse ./internal/app`. It creates and drops its own database and user.
+
+```sh
+podman run -d --rm --name rilo-clickhouse -p 58123:8123 -e CLICKHOUSE_PASSWORD=rilo-disposable -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 docker.io/clickhouse/clickhouse-server:26.8-alpine
+```
 
 ## Checking desktop changes
 
 - Test connection changes with a disposable profile. Check that a failed database switch preserves the original workspace and a successful switch refreshes the tree. TLS defaults to on and can be turned off for any host. Profile metadata lives in `%LOCALAPPDATA%\Rilo\profiles` on Windows and `~/Library/Application Support/Rilo/profiles` on macOS. Deleting a profile retains its hand-edited TOML.
 - Check that selecting SQL runs exactly that text. Edit the query after running it and verify that **Earlier SQL** displays the original. Switch between two connected databases and verify that each tab retains its backend PID, SQL and results. Disconnecting preserves tabs. Restarting restores only the SQL from the configured autosave folder, without connecting.
 - Each connected profile has one metadata connection and up to eight query sessions on demand. Check manual disconnect, idle expiry and optional disconnect on a new connection with an open transaction. A run can display up to 100 result sets. Preview limits cap retained data, but PostgreSQL can still process and transmit additional rows.
-- For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. CSV import appends text values in a separate transaction.
+- For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. CSV import appends text values in a separate transaction, or in batches on ClickHouse.
 - Review generated SQL as a draft. Table DDL omits standalone indexes, permissions, and storage settings.
 
 ## Maintaining the bundled skill

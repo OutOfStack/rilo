@@ -27,6 +27,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
 Source: "..\bin\Rilo.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\skills\rilo\SKILL.md"; DestDir: "{app}\skills\rilo"; Flags: ignoreversion
+Source: "..\bin\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\bin\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 Source: "..\bin\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 

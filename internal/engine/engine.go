@@ -9,13 +9,14 @@ import (
 // Conn is one database session. Callers must not use it concurrently.
 type Conn interface {
 	// Run executes statements in order and keeps up to limit rows of each result.
-	// Read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
+	// ClickHouse and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
 	Run(ctx context.Context, statements []string, limit int) Outcome
 	Catalog(ctx context.Context) ([]Relation, error)
 	Details(ctx context.Context, obj Relation) (Details, error)
-	// Activity lists the client sessions of the connected server.
+	// Activity lists the client sessions of the connected server, or its running queries.
 	Activity(ctx context.Context) Outcome
-	// Append inserts text rows in one transaction and returns their number. Table and columns are quoted.
+	// Append inserts text rows and returns their number. Table and columns are quoted.
+	// It uses one transaction, except in ClickHouse.
 	Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (int, error)
 	InTransaction() bool
 	Closed() bool
@@ -69,6 +70,15 @@ type Outcome struct {
 	Tx      string
 	Elapsed int64
 	Closed  bool
+}
+
+// Add appends r, or reports that the run has more results than Rilo shows.
+func (o *Outcome) Add(r Result) {
+	if len(o.Results) < MaxResults {
+		o.Results = append(o.Results, r)
+	} else {
+		o.Error = "Only the first 100 statement results are shown."
+	}
 }
 
 const (

@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// The table and columns are quoted names.
+const insertRow = "INSERT INTO %s (%s) VALUES (%s)"
+
 // Append sends rows in batches. The query timeout applies to each batch, not to the whole import.
 func (c *Conn) Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (int, error) {
 	bounded := func(run func(context.Context) error) error {
@@ -38,7 +41,7 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 	for i := range columns {
 		params[i] = fmt.Sprintf("$%d", i+1)
 	}
-	sql := "INSERT INTO " + table + " (" + strings.Join(columns, ",") + ") VALUES (" + strings.Join(params, ",") + ")"
+	sql := fmt.Sprintf(insertRow, table, strings.Join(columns, ","), strings.Join(params, ","))
 	batch := &pgconn.Batch{}
 	count, pending, size := 0, 0, 0
 	send := func() error {

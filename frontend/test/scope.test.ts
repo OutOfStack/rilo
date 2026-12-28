@@ -36,6 +36,23 @@ test('SQLite trigger bodies stay whole', () => {
     assert.deepEqual(scope(q + '; select 1', caret, caret), { from: 0, to: q.length })
   }
 })
+test('ClickHouse text, names and comments follow its own rules', () => {
+  for (const q of [
+    "select 'a\\';b'",
+    "select 'it''s; fine'",
+    'select "a\\";b", `c;\\`d`',
+    'select $x$a;b$x$',
+    "select 1 # it's;\n + 2",
+    'select 1 // ;\n + 2',
+    "select '\\\\'",
+  ]) {
+    assert.deepEqual(split(q + '; select 3', true), [q, 'select 3'], q)
+    assert.deepEqual(scope(q + '; select 3', 1, 1, true), { from: 0, to: q.length })
+  }
+  assert.equal(scope('select `a; select 2', 1, 1, true), null)
+  for (const comment of ['// c', '# c', '#! c'])
+    assert.deepEqual(scope('select 1;' + comment, 9, 9, true), { from: 0, to: 8 })
+})
 test('ambiguous and unfinished input', () => {
   for (const q of ["select '", 'select $$foo;', 'select /*', 'select (1', '   '])
     assert.equal(scope(q, 1, 1), null)

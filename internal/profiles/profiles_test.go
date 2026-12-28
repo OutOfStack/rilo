@@ -159,6 +159,24 @@ func Test_Advanced_SQLite(t *testing.T) {
 	}
 }
 
+func Test_Advanced_ClickHouse(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	p := profile()
+	p.Engine = profiles.ClickHouse
+	path, err := s.Advanced(p.ID, p.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil || strings.Contains(string(data), "postgres") || !strings.Contains(string(data), "ca_file") {
+		t.Fatalf("wrong settings for ClickHouse: %s %v", data, err)
+	}
+	if _, err = s.Resolve(p, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func Test_Validate_SQLite(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "shop.db")

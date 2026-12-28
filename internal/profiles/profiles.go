@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ var (
 	errApplicationName  = errors.New("invalid application name")
 	errSearchPath       = errors.New("invalid search path")
 	errCAFile           = errors.New("ca_file requires an absolute path")
+	errInvalidCA        = errors.New("ca_file contains no valid PEM certificates")
 	errPassword         = errors.New("invalid password")
 	errPasswordRequired = errors.New("enter the password for this target or turn off Remember")
 	errDeletePassword   = errors.New("could not delete the saved password from the OS vault")
@@ -43,8 +46,12 @@ var (
 	errInvalidSettings  = errors.New("check for unknown or invalid settings")
 )
 
-// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
-const SQLite = "sqlite"
+const (
+	// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
+	SQLite = "sqlite"
+	// ClickHouse is the Engine of a profile whose Port is the HTTP port of a ClickHouse server.
+	ClickHouse = "clickhouse"
+)
 
 // Profile holds connection settings that can be stored outside the credential vault.
 // An empty Engine is PostgreSQL.
@@ -133,7 +140,7 @@ func (p Profile) Validate() error {
 		return errEnvironment
 	}
 	switch p.Engine {
-	case "":
+	case "", ClickHouse:
 		return p.validateServer()
 	case SQLite:
 		if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
@@ -220,8 +227,10 @@ idle_timeout_minutes = 30
 
 const sqliteTemplate = "# Also limits the wait for a file that another program has locked.\n" + timeouts
 
-const template = timeouts + `# ca_file = "/path/to/your-ca.pem"
+const clickhouseTemplate = timeouts + `# ca_file = "/path/to/your-ca.pem"
+`
 
+const template = clickhouseTemplate + `
 [postgres]
 application_name = "Rilo"
 # search_path = ["public", "billing"]
@@ -249,8 +258,11 @@ func (s Store) Advanced(id, engine string) (string, error) {
 		return "", e
 	}
 	text := template
-	if engine == SQLite {
+	switch engine {
+	case SQLite:
 		text = sqliteTemplate
+	case ClickHouse:
+		text = clickhouseTemplate
 	}
 	_, e = f.WriteString(text)
 	if closeErr := f.Close(); e == nil {
@@ -307,6 +319,18 @@ func (s Store) resolve(p Profile) (Target, error) {
 		}
 	}
 	return t, nil
+}
+
+// TLSConfig verifies the server, with ca_file if it is set.
+func (t Target) TLSConfig() (*tls.Config, error) {
+	config := &tls.Config{ServerName: t.Host, MinVersion: tls.VersionTLS12}
+	if t.CAFile != "" {
+		config.RootCAs = x509.NewCertPool()
+		if !config.RootCAs.AppendCertsFromPEM(t.CA) {
+			return nil, errInvalidCA
+		}
+	}
+	return config, nil
 }
 
 // SearchPath quotes each schema name for the PostgreSQL search_path parameter.
