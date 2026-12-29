@@ -12,10 +12,80 @@ import (
 	"github.com/outofstack/rilo/internal/app"
 	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/profiles"
+	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
 
 const codeDivisionByZero = "22012"
+
+// objects checks the definitions of everything that has no rows.
+func objects(t *testing.T, a *app.App, token, schema string, run func(tab, sql string) engine.Outcome) {
+	t.Helper()
+	run("a", "SET search_path = "+schema+`;
+CREATE FUNCTION add(a int, b int DEFAULT 1) RETURNS int LANGUAGE sql AS 'SELECT a + b';
+CREATE FUNCTION add(a text) RETURNS text LANGUAGE sql AS 'SELECT a';
+CREATE PROCEDURE clean() LANGUAGE sql AS 'DELETE FROM orders WHERE false';
+CREATE AGGREGATE total(int) (SFUNC = int4pl, STYPE = int);
+CREATE SEQUENCE "Ticket no" START 5 MAXVALUE 99 CYCLE; SELECT nextval('"Ticket no"');
+CREATE SEQUENCE owned; ALTER EXTENSION plpgsql ADD SEQUENCE owned;
+CREATE TABLE counted (id serial, code int GENERATED ALWAYS AS IDENTITY);
+CREATE TYPE mood AS ENUM ('sad', 'it''s ok');
+CREATE DOMAIN positive AS int DEFAULT 1 NOT NULL CONSTRAINT above CHECK (VALUE > 0);
+CREATE TYPE pair AS ("Left" int, r numeric(5,2));
+CREATE TYPE span AS RANGE (SUBTYPE = int);
+CREATE TYPE exact AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi);
+CREATE TYPE words AS RANGE (SUBTYPE = text, SUBTYPE_OPCLASS = text_pattern_ops, COLLATION = "C");
+CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
+CREATE TRIGGER stamp BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();
+CREATE TRIGGER off BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION touch();
+ALTER TABLE orders DISABLE TRIGGER off; RESET search_path`)
+	catalog, err := a.Catalog(token)
+	run("a", "ALTER EXTENSION plpgsql DROP SEQUENCE "+schema+".owned")
+	require.NoError(t, err)
+	ddl := map[string]string{}
+	for _, o := range catalog {
+		if o.Schema != schema || len(o.Kind) == 1 && o.Name != "orders" {
+			continue
+		}
+		d, e := a.Details(token, o)
+		require.NoError(t, e, o)
+		if o.Kind == "r" {
+			require.Len(t, d.Triggers, 2)
+			require.Contains(t, d.Triggers[0], "CREATE TRIGGER off")
+			require.Contains(t, d.Triggers[0], "-- disabled")
+			require.Contains(t, d.Triggers[1], "CREATE TRIGGER stamp BEFORE UPDATE")
+			continue
+		}
+		ddl[o.Kind+" "+o.Name] = strings.ReplaceAll(d.DDL, schema+".", "")
+	}
+	require.Len(t, ddl, 13, ddl)
+	require.Contains(t, ddl["function add(a integer, b integer)"], "b integer DEFAULT 1")
+	require.Contains(t, ddl["function add(a text)"], "RETURNS text")
+	require.Contains(t, ddl["function clean()"], "CREATE OR REPLACE PROCEDURE")
+	require.Contains(t, ddl, "function touch()")
+	require.Contains(t, ddl[`sequence Ticket no`], `CREATE SEQUENCE "Ticket no" AS bigint`)
+	require.Contains(t, ddl[`sequence Ticket no`], "MAXVALUE 99\n START WITH 5 CACHE 1 CYCLE;\n-- Last value: 5")
+	require.Contains(t, ddl["sequence counted_id_seq"], "not used yet, or not visible to your role\n-- Belongs to counted.id")
+	require.Contains(t, ddl["sequence counted_code_seq"], "-- Belongs to counted.code")
+	require.Equal(t, "CREATE TYPE mood AS ENUM ('sad', 'it''s ok');", ddl["type mood"])
+	require.Equal(t, "CREATE DOMAIN positive AS integer DEFAULT 1 NOT NULL CONSTRAINT above CHECK ((VALUE > 0));", ddl["type positive"])
+	require.Equal(t, `CREATE TYPE pair AS ("Left" integer, r numeric(5,2));`, ddl["type pair"])
+	require.Equal(t, "CREATE TYPE span AS RANGE (SUBTYPE = integer);", ddl["type span"])
+	require.Equal(t, "CREATE TYPE exact AS RANGE (SUBTYPE = double precision, SUBTYPE_DIFF = float8mi);", ddl["type exact"])
+	require.Equal(t, `CREATE TYPE words AS RANGE (SUBTYPE = text, SUBTYPE_OPCLASS = pg_catalog.text_pattern_ops, COLLATION = pg_catalog."C");`, ddl["type words"])
+	// The definitions must run as they are.
+	for name, sql := range ddl {
+		if !strings.Contains(name, "function") {
+			sql = strings.Replace(sql, " SEQUENCE ", " TEMP SEQUENCE ", 1)
+			if strings.HasPrefix(name, "type") {
+				sql = strings.NewReplacer(" TYPE ", " TYPE pg_temp.", " DOMAIN ", " DOMAIN pg_temp.").Replace(sql)
+			}
+		} else {
+			sql = "SET search_path = " + schema + "; " + sql + " RESET search_path"
+		}
+		run("a", sql)
+	}
+}
 
 func TestPostgres(t *testing.T) {
 	t.Parallel()
@@ -142,6 +212,15 @@ func TestPostgres(t *testing.T) {
 	if err != nil || activity.Error != "" || len(activity.Results[0].Rows) < 3 {
 		t.Fatal(activity, err)
 	}
+	run("a", "CREATE ROLE rilo_readers; CREATE ROLE rilo_app LOGIN CREATEDB; GRANT rilo_readers, pg_monitor TO rilo_app")
+	details := databaseInfo(t, a, w.Token)
+	run("a", "DROP ROLE rilo_app, rilo_readers")
+	require.Equal(t, []string{"Database", "Extensions", "Roles"}, details.names)
+	require.Regexp(t, `^postgres\|postgres\|UTF8\|.*\|\d+ [kM]B$`, details.rows["Database"])
+	require.Contains(t, details.rows["Extensions"], "plpgsql|1.0|pg_catalog|")
+	require.Contains(t, details.rows["Roles"], "rilo_app|yes|CREATEDB|pg_monitor, rilo_readers|")
+	require.Contains(t, details.rows["Roles"], "rilo_readers|no|||")
+	objects(t, a, w.Token, schema, run)
 	batch, _ := a.Run(w.Token, "a", "batch", []string{"INSERT INTO " + schema + ".orders VALUES (9,'lost'); SELECT id FROM " + schema + ".missing"}, 500)
 	if len(batch.Results) != 1 || !strings.Contains(batch.Error, "rolled back") {
 		t.Fatal("missing rollback warning", batch)

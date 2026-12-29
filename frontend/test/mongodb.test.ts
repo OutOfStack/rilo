@@ -107,6 +107,7 @@ test('drafts that write match nothing', () => {
     Columns: [],
     Constraints: [],
     Indexes: [],
+    Triggers: null,
   }
   const all = drafts(o, d)
   assert.deepEqual([...all.keys()], ['find', 'aggregate', 'create', 'insert', 'update', 'delete'])

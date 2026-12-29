@@ -12,6 +12,25 @@ var errObjectMissing = errors.New("object no longer exists. Refresh the list")
 
 const (
 	userDatabases = " NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"
+	queryUsers    = `SELECT name, arrayStringConcat(arrayMap(a -> toString(a), auth_type), ', ') AS authentication,
+ if(default_roles_all, 'all', arrayStringConcat(default_roles_list, ', ')) ||
+ if(empty(default_roles_except), '', ' except ' || arrayStringConcat(default_roles_except, ', ')) AS "default roles", storage
+ FROM system.users ORDER BY name`
+	queryRoles = `SELECT r.name AS name,
+ arrayStringConcat(arraySort(groupArray(coalesce(g.user_name, g.role_name))), ', ') AS "granted to", any(r.storage) AS storage
+ FROM system.roles AS r LEFT JOIN system.role_grants AS g ON g.granted_role_name = r.name GROUP BY name ORDER BY name`
+	queryGrants = `SELECT coalesce(user_name, role_name) AS "user or role", if(is_partial_revoke, 'REVOKE', 'GRANT') AS kind,
+ coalesce(database, '*') || '.' || coalesce(table, '*') || if(isNull(column), '', ' (' || assumeNotNull(column) || ')') AS object,
+ arrayStringConcat(arraySort(groupArray(toString(access_type))), ', ') AS access,
+ if(grant_option, 'yes', 'no') AS "grant option"
+ FROM system.grants GROUP BY user_name, role_name, is_partial_revoke, database, table, column, grant_option
+ ORDER BY "user or role", object, kind`
+	queryFunctions = "SELECT name, origin, create_query AS definition FROM system.functions WHERE origin != 'System' ORDER BY name"
+	queryDisks     = `SELECT name, type, path, formatReadableSize(free_space) AS free, formatReadableSize(total_space) AS total
+ FROM system.disks ORDER BY name`
+	queryClusters = `SELECT cluster, shard_num AS shard, replica_num AS replica, host_name AS host, port
+ FROM system.clusters ORDER BY cluster, shard_num, replica_num`
+
 	// An empty database has one row without a table name.
 	// Materialized views keep their rows in tables named .inner.view or .inner_id.uuid.
 	queryTables = `SELECT d.name, t.name, multiIf(coalesce(t.name, '') = '', '', t.engine = 'View', 'v', t.engine LIKE '%View', 'm', t.engine = 'Dictionary', 'f', 'r')

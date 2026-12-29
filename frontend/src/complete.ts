@@ -29,9 +29,16 @@ const reservedClickHouse = new Set([
   ),
 ])
 
-/** Quotes a name, whether it needs it or not. ClickHouse reads backslashes in it as escapes. */
+/** Quotes a name, whether it needs it or not, or a string with the mark '. ClickHouse reads backslashes in it as escapes. */
 export const quote = (name: string, clickhouse = false, mark = '"') =>
   mark + (clickhouse ? name.replaceAll('\\', '\\\\') : name).replaceAll(mark, mark + mark) + mark
+
+/** Objects without rows. They have only a definition. */
+export const definitions: Record<string, string> = {
+  function: 'Functions',
+  sequence: 'Sequences',
+  type: 'Types',
+}
 
 export const kindOf = (o: engine.Relation) =>
   o.Kind === 'v'
@@ -40,7 +47,9 @@ export const kindOf = (o: engine.Relation) =>
       ? 'materialized view'
       : o.Kind === 'c'
         ? 'collection'
-        : 'table'
+        : o.Kind in definitions
+          ? o.Kind
+          : 'table'
 
 const sources = new WeakMap<engine.Relation[], Source>()
 
@@ -51,7 +60,8 @@ export function relations(items: engine.Relation[], defaultSchema: string, diale
   return source
 }
 
-function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDialect): Source {
+function build(all: engine.Relation[], defaultSchema: string, dialect: SQLDialect): Source {
+  const items = all.filter((o) => !(o.Kind in definitions))
   const clickhouse = dialect === ClickHouse
   const words = clickhouse ? reservedClickHouse : reserved
   // PostgreSQL folds unquoted names to lower case. SQLite ignores case. ClickHouse keeps it.
@@ -198,5 +208,5 @@ function build(items: engine.Relation[], defaultSchema: string, dialect: SQLDial
 }
 const beforeTable = /^(from|join|into|update|table|only|lateral|using)$/i
 // One name in SQL, and the dotted names before the one that is being typed.
-const name = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|[\p{L}\w$]+/gu
+export const name = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|[\p{L}\w$]+/gu
 const parents = /(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|[\p{L}\w$]+)\s*\.\s*)*$/u

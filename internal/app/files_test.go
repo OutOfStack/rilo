@@ -6,7 +6,24 @@ import (
 
 	"github.com/outofstack/rilo/internal/app"
 	"github.com/outofstack/rilo/internal/engine"
+	"github.com/outofstack/rilo/internal/profiles"
 )
+
+func Test_Indent(t *testing.T) {
+	t.Parallel()
+	a := app.New(profiles.Store{Dir: t.TempDir()})
+	for text, want := range map[string]string{
+		`{"id":12345678901234567890,"id":1.0}`: "{\n  \"id\": 12345678901234567890,\n  \"id\": 1.0\n}",
+		"{1,2}":                                "{1,2}",
+		"[1] and more":                         "[1] and more",
+		" 1":                                   " 1",
+		"":                                     "",
+	} {
+		if got := a.Indent(text); got != want {
+			t.Fatalf("%q: %q", text, got)
+		}
+	}
+}
 
 func TestCSVExport(t *testing.T) {
 	t.Parallel()

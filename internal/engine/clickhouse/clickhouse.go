@@ -198,6 +198,15 @@ func (c *Conn) Activity(ctx context.Context) engine.Outcome {
 	return c.Run(ctx, []string{queryRunning}, 500)
 }
 
+var overview = []engine.Query{
+	{Name: "Users", SQL: queryUsers}, {Name: "Roles", SQL: queryRoles}, {Name: "Grants", SQL: queryGrants}, {Name: "Functions", SQL: queryFunctions}, {Name: "Disks", SQL: queryDisks}, {Name: "Cluster nodes", SQL: queryClusters},
+}
+
+// Overview lists the access rights, disks and cluster nodes that the connected server knows.
+func (c *Conn) Overview(ctx context.Context) []engine.Section {
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, 500) })
+}
+
 // The server refuses writes in read-only mode too, but not KILL QUERY.
 var guardedRead = regexp.MustCompile(`(?i)^[\s(]*(select|with|from|values|show|explain|describe|desc|exists|set|use)\b`)
 

@@ -34,14 +34,18 @@ Drag the divider above **Results** to resize the grid, or focus it and use the u
 - **Type less.** The editor suggests keywords, schemas, tables, views, and columns as you type.
 - **Run just the selection.** Highlight SQL and press `Ctrl+Enter` on Windows or `⌘ Return` on macOS. With nothing selected, Rilo marks and runs the statement at the cursor. The arrow beside **Run** previews the whole script.
 - **Find an object.** Press `Ctrl+P` or `⌘ P` to search by name. Tables, views (**V**), and materialized views (**MV**) appear together under each schema. Double-click to preview up to 50 rows.
-- **Inspect or change data.** Open **…** on a table to see columns, constraints, and indexes, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your role on PostgreSQL and the running queries on ClickHouse and MongoDB.
+- **See functions, sequences, and types.** On PostgreSQL they are grouped under each schema. Double-click one to read its definition.
+- **Inspect or change data.** Open **…** on a table to see columns, constraints, indexes, and triggers, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your role on PostgreSQL and the running queries on ClickHouse and MongoDB.
+- **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, and file details on SQLite. It changes nothing.
+- **Copy from the results.** Right-click a cell to copy its value, or its row as CSV, JSON Lines, or `INSERT`. Click row numbers to select several rows. Double-click a cell to see a long value whole, with JSON spread over lines.
+- **Keep your queries.** Double-click a tab to rename it. Closing a tab keeps its SQL. The clock beside **+** lists closed tabs, so you can find, reopen, or delete them.
 - **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. Export includes only loaded rows.
 
 ## Connections
 
-Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, and **SL** SQLite. A filled badge is connected and an outlined one is not.
+Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. Drag entries to reorder them, or right-click one to edit, duplicate, or delete it. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, and **SL** SQLite. A filled badge is connected and an outlined one is not.
 
-Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
+Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database, and shows the engine and the environment, or the host if none is set. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
 
 Rilo follows the light or dark theme of your system. Choose one yourself under **Settings → Theme**.
 
@@ -69,7 +73,9 @@ For MongoDB Atlas, enter the host name from its connection string and set `srv =
 
 Rilo saves changed tabs as plain `.sql` files every three minutes and before quitting. Restarting restores the SQL offline. Click **Reconnect** to run it. Results and sessions stay in memory only. If the final save fails, Rilo asks before quitting without it. Opening Rilo again brings the existing window forward.
 
-Choose **Settings → Choose folder…** to change where drafts are saved. Open drafts are copied to the new folder. Previous files stay in place. **Discard and close** deletes that tab’s file in the current folder. Any secrets you type into SQL are also saved, so choose a private location.
+Choose **Settings → Choose folder…** to change where drafts are saved. Open and closed tabs are copied to the new folder. Previous files stay in place.
+
+Closing a tab moves its file to the `closed` folder inside it, unless the tab is empty or still has only text that Rilo wrote. Rilo offers the closed tabs when you open a database that has no open ones. It keeps them until you delete them, also after you delete the connection. Any secrets you type into SQL are saved too, so choose a private location.
 
 ## Help that works offline
 

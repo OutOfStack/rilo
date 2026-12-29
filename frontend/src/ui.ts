@@ -29,6 +29,7 @@ const paths: Record<string, string> = {
   minimize: 'M5 12h14',
   maximize: 'M6 6h12v12H6z',
   restore: 'M5 9h10v10H5zM9 9V5h10v10h-4',
+  history: 'M4 4v5h5 M4.5 9a8.5 8.5 0 1 1-1 4 M12 8v4.5l3 2',
   plus: 'M4 12h16M12 4v16',
   download: 'M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5',
   flask: 'M9 3h6m-5 0v6L4 20h16L14 9V3M8 14h8',
@@ -89,6 +90,25 @@ modal.onclose = () => {
   document.body.append(windowButtons)
   $('body').replaceChildren()
 }
+/** Opens a menu at the pointer, at the focused element after Shift+F10 or the menu key, or at another place. */
+export function openMenu(
+  menu: HTMLElement,
+  e: Event,
+  at: { clientX: number; clientY: number } = e as MouseEvent,
+) {
+  e.preventDefault()
+  menu.onclick = () => menu.hidePopover()
+  menu.showPopover()
+  menu.style.left = Math.min(innerWidth - menu.offsetWidth - 10, at.clientX) + 'px'
+  menu.style.top = Math.min(innerHeight - menu.offsetHeight - 10, at.clientY) + 'px'
+  menu.querySelector<HTMLElement>('button:enabled:not([hidden])')!.focus()
+}
+// The handlers of these menus would keep closed tabs and old results in memory.
+for (const menu of [$('tabMenu'), $('cellMenu')])
+  menu.ontoggle = (e) => {
+    if (e.newState === 'closed')
+      for (const button of menu.querySelectorAll('button')) button.onclick = null
+  }
 // Drop the error class that String() puts before the message.
 export const reason = (err: unknown) => (err instanceof Error ? err.message : String(err))
 window.onunhandledrejection = (e) => {

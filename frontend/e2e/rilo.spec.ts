@@ -41,6 +41,14 @@ async function script(page: Page, text: string) {
   await expect(page.locator('#count')).toHaveText(/\d+ ms/)
 }
 
+/** Opens the context menu of a cell and chooses an item. */
+async function choose(page: Page, cell: string, item: string) {
+  await page.locator('#grid').getByRole('cell', { name: cell, exact: true }).click({
+    button: 'right',
+  })
+  await button(page.locator('#cellMenu'), item).click()
+}
+
 /** Saves the open connection form and waits for the connection. */
 async function save(page: Page, engine: string, readOnly: boolean) {
   await dialog(page).getByLabel('Read-only mode').setChecked(readOnly)
@@ -60,6 +68,7 @@ test.describe('Connections', () => {
   }) => {
     await expect(page.locator('#status')).toHaveText('Disconnected')
     await expect(page.locator('#activity')).toBeDisabled()
+    await expect(page.locator('#databaseInfo')).toBeDisabled()
     await button(page, 'Add a connection').click()
     const form = dialog(page)
     await expect(form.getByLabel('Port')).toHaveValue('5432')
@@ -78,15 +87,17 @@ test.describe('Connections', () => {
     await form.getByLabel('Use TLS').check()
     await expect(hint).not.toContainText('TLS is off')
     await form.getByLabel('Environment (optional)').selectOption('Prod')
-    await expect(alias).toHaveAttribute('placeholder', 'Prod · postgres @ 127.0.0.1')
+    await expect(alias).toHaveAttribute('placeholder', 'Prod · R/O · postgres @ 127.0.0.1')
     await expect(form.getByLabel('Read-only mode')).toBeChecked()
     await expect(hint).toContainText('Writes and imports are blocked')
     await form.getByLabel('Read-only mode').uncheck()
     await expect(hint).toContainText('Writes enabled')
+    await expect(alias).toHaveAttribute('placeholder', 'Prod · postgres @ 127.0.0.1')
     await form.getByLabel('Use TLS').uncheck()
     await button(form, 'Save & connect').click()
     await expect(page.locator('#environment')).toHaveText('PROD')
     await expect(page.locator('#guard')).toHaveText('Writes enabled')
+    await expect(page.locator('#databases').getByLabel('Read-only')).toHaveCount(0)
     await disconnect(page)
     await button(page, 'Reconnect').click()
     await button(dialog(page), 'Edit connection').click()
@@ -221,6 +232,70 @@ test.describe('Connections', () => {
     await expect(page.locator('#count')).toBeEmpty()
     await expect(page.locator('#grid tbody tr')).toHaveCount(0)
     await expect(page.locator('.cm-content')).toContainText('current_database()')
+  })
+
+  test('CON-14 databases can be reordered', async ({ page, rilo }) => {
+    for (const alias of ['One', 'Two']) {
+      const form = await fillConnection(page, rilo, { alias })
+      await button(form, 'Save').click()
+      await expect(page.locator('#heading')).toHaveText('Connections')
+      await page.locator('#dismiss').click()
+    }
+    await connect(page, rilo, { alias: 'Three' })
+    const names = page.locator('#databases .name')
+    const row = (name: string) => page.locator('#databases button', { hasText: name })
+    // The upper half of a row drops before it, the lower half after it.
+    await row('Three').dragTo(row('One'), { targetPosition: { x: 60, y: 3 } })
+    await expect(names).toHaveText(['Three', 'One', 'Two'])
+    await row('Three').dragTo(row('One'), { targetPosition: { x: 60, y: 24 } })
+    await expect(names).toHaveText(['One', 'Three', 'Two'])
+    await expect(row('Three')).toBeFocused()
+    await page.keyboard.press('Alt+ArrowDown')
+    await expect(names).toHaveText(['One', 'Two', 'Three'])
+    await page.keyboard.press('Alt+ArrowDown')
+    await page.keyboard.press('Alt+ArrowUp')
+    await expect(names).toHaveText(['One', 'Three', 'Two'])
+    await expect(page.locator('#status')).toContainText('PostgreSQL')
+    const saved = JSON.parse(readFileSync(join(rilo.profiles, 'profiles.json'), 'utf8'))
+    expect(saved.map((p: { Alias: string }) => p.Alias)).toEqual(['One', 'Three', 'Two'])
+  })
+
+  test('CON-15 right-click edits, duplicates and deletes a database', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'One' })
+    const names = page.locator('#databases .name')
+    const menu = page.locator('#dbMenu')
+    const open = (name: string) =>
+      page.locator('#databases button', { hasText: name }).click({ button: 'right' })
+    await open('One')
+    await expect(menu.getByText('Disconnect to edit or delete.')).toBeVisible()
+    await expect(button(menu, 'Edit connection…')).toBeDisabled()
+    await expect(button(menu, 'Delete…')).toBeDisabled()
+    await button(menu, 'Duplicate…').click()
+    await expect(menu).toBeHidden()
+    const alias = dialog(page).getByLabel('Alias (optional)')
+    await expect(alias).toHaveValue('One copy')
+    await button(dialog(page), 'Save').click()
+    await expect(names).toHaveText(['One', 'One copy'])
+    await page.locator('#dismiss').click()
+
+    await open('One copy')
+    await expect(menu.getByText('Disconnect to edit or delete.')).toBeHidden()
+    await button(menu, 'Edit connection…').click()
+    await alias.fill('Two')
+    await button(dialog(page), 'Save').click()
+    await expect(names).toHaveText(['One', 'Two'])
+    await page.locator('#dismiss').click()
+
+    await page.locator('#databases button', { hasText: 'Two' }).focus()
+    await page.keyboard.press('Shift+F10')
+    await expect(button(menu, 'Edit connection…')).toBeFocused()
+    await button(menu, 'Delete…').click()
+    await expect(page.locator('#heading')).toHaveText('Delete Two?')
+    await expect(names).toHaveText(['One', 'Two'])
+    await button(dialog(page), 'Delete connection').click()
+    await expect(names).toHaveText(['One'])
+    await expect(page.locator('#modal')).toBeHidden()
+    await expect(page.locator('#status')).toContainText('PostgreSQL')
   })
 
   test('CON-10 idle_timeout_minutes disconnects an idle database', async ({ page, rilo }) => {
@@ -472,6 +547,73 @@ test.describe('Queries', () => {
     }
   })
 
+  test('SQL-15 copies values and selected rows', async ({ page, rilo }) => {
+    await seed(page, rilo)
+    await connect(page, rilo)
+    await run(page, 'SELECT * FROM rilo_ui.items ORDER BY id;')
+    await choose(page, 'bolt', 'Copy value')
+    await expect.poll(() => rilo.copied()).toBe('bolt')
+    await choose(page, 'gear', 'Copy row as CSV')
+    await expect.poll(() => rilo.copied()).toBe("id,name,note\n3,gear,'=1+1\n")
+    await page.locator('#grid td.null').click({ button: 'right' })
+    await expect(button(page, 'Copy value')).toBeDisabled()
+    await page.keyboard.press('Escape')
+
+    const numbers = page.locator('#grid tbody td:first-child')
+    const selected = page.locator('#grid tr[aria-selected=true]')
+    await numbers.nth(0).click()
+    await numbers.nth(2).click({ modifiers: ['Shift'] })
+    await expect(selected).toHaveCount(3)
+    await numbers.nth(1).click({ modifiers: ['ControlOrMeta'] })
+    await expect(selected).toHaveCount(2)
+    await choose(page, 'bolt', 'Copy 2 rows as JSON Lines')
+    await expect
+      .poll(() => rilo.copied())
+      .toBe('{"id":"1","name":"bolt","note":null}\n{"id":"3","name":"gear","note":"=1+1"}\n')
+    await choose(page, 'gear', 'Copy 2 rows as INSERT')
+    const insert =
+      'INSERT INTO rilo_ui.items ("id", "name", "note") VALUES\n' +
+      "  (1, 'bolt', NULL),\n  (3, 'gear', '=1+1');"
+    await expect.poll(() => rilo.copied()).toBe(insert)
+    // A row outside the selection is copied alone.
+    await choose(page, 'nut', 'Copy row as CSV')
+    await expect.poll(() => rilo.copied()).toBe('id,name,note\n2,nut,\n')
+    await page.locator('#grid thead th').first().click()
+    await expect(selected).toHaveCount(3)
+    await run(page, 'DELETE FROM rilo_ui.items WHERE id <> 2;')
+    await run(page, insert)
+    await expect(page.locator('#grid')).toHaveText('INSERT 0 2')
+    // The last clicked row of one result means nothing in the next.
+    await run(page, 'SELECT generate_series(1, 5);')
+    await numbers.nth(4).click()
+    await run(page, 'SELECT generate_series(1, 6);')
+    await numbers.nth(1).click({ modifiers: ['Shift'] })
+    await expect(selected).toHaveCount(2)
+  })
+
+  test('SQL-16 opens the whole value of a cell', async ({ page, rilo }) => {
+    await connect(page, rilo)
+    await run(
+      page,
+      `SELECT '{"id":12345678901234567890,"tags":["a"]}'::json AS doc, repeat('long ', 200) AS note;`,
+    )
+    const cells = page.locator('#grid tbody td')
+    await cells.nth(1).dblclick()
+    await expect(page.locator('#heading')).toHaveText('doc')
+    expect(await dialog(page).locator('pre').textContent()).toBe(
+      '{\n  "id": 12345678901234567890,\n  "tags": [\n    "a"\n  ]\n}',
+    )
+    await button(dialog(page), 'Copy').click()
+    await expect(dialog(page)).toBeHidden()
+    expect(rilo.copied()).toBe('{"id":12345678901234567890,"tags":["a"]}')
+    await cells.nth(1).click()
+    await page.keyboard.press('ArrowRight')
+    await expect(cells.nth(2)).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#heading')).toHaveText('note')
+    expect(await dialog(page).locator('pre').textContent()).toBe('long '.repeat(200))
+  })
+
   test('SQL-14 suggests tables while typing', async ({ page, rilo }) => {
     await seed(page, rilo)
     await connect(page, rilo)
@@ -540,7 +682,10 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     rilo.pick(file)
     await button(editor, 'Choose file…').click()
     await expect(editor.getByLabel('Database file')).toHaveValue(file)
-    await expect(editor.getByLabel('Alias (optional)')).toHaveAttribute('placeholder', 'shop.db')
+    await expect(editor.getByLabel('Alias (optional)')).toHaveAttribute(
+      'placeholder',
+      'R/O · shop.db',
+    )
     await button(editor, 'Test connection').click()
     await expect(feedback(page)).toHaveText(/^Connected · SQLite 3\.\S+ · shop\.db · \d+ ms$/)
     await button(editor, 'Save & connect').click()
@@ -548,9 +693,13 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     await expect(page.locator('#guard')).toHaveText('Read-only')
     await expect(page.locator('#status')).toHaveText(/^SQLite 3\.\S+ · .+shop\.db$/)
     await expect(page.locator('#databases').getByLabel('SQLite, connected')).toBeVisible()
+    await expect(page.locator('#databases').getByLabel('Read-only')).toBeVisible()
     await expect(page.locator('#activity')).toBeDisabled()
     await run(page)
     expect((await rows(page))[0][0]).toMatch(/^3\./)
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('tbody')).toContainText(/KB.*UTF-8/)
+    await page.locator('#dismiss').click()
     await disconnect(page)
     await button(page, 'Reconnect').click()
     await expect(dialog(page).locator('#password')).toHaveCount(0)
@@ -583,6 +732,10 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
       ['1', 'bolt', 'NULL'],
       ['2', 'nut', "X'00FF'"],
     ])
+    await choose(page, 'nut', 'Copy row as INSERT')
+    await expect
+      .poll(() => rilo.copied())
+      .toBe(`INSERT INTO "main"."items" ("id", "name", "photo") VALUES\n  (2, 'nut', X'00FF');`)
     await button(page, 'Actions for items').click()
     await button(page, 'Details…').click()
     for (const text of ['"name" TEXT NOT NULL', 'PRIMARY KEY ("id")', 'CREATE INDEX items_photo'])
@@ -717,6 +870,21 @@ CREATE VIEW rilo_ui.names AS SELECT name FROM rilo_ui.items;`,
     expect((await rows(page))[0].slice(1)).toEqual(['default', 'default'])
     await button(page, 'Activity').click()
     await expect(dialog(page)).toContainText('Queries running on this server.')
+    await page.locator('#dismiss').click()
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('h3')).toHaveText([
+      'Users',
+      'Roles',
+      'Grants',
+      'Functions',
+      'Disks',
+      'Cluster nodes',
+    ])
+    // One long grant must not widen the window.
+    expect(await page.locator('#body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+    await expect(dialog(page).locator('section', { hasText: 'Users' }).first()).toContainText(
+      'default',
+    )
   })
 
   test('CH-02 a failed connection explains why', async ({ page, clickhouse }) => {
@@ -744,6 +912,10 @@ CREATE VIEW rilo_ui.names AS SELECT name FROM rilo_ui.items;`,
       ['1', 'bolt', 'NULL'],
       ['2', "nut; it's", ''],
     ])
+    await choose(page, "nut; it's", 'Copy row as INSERT')
+    await expect
+      .poll(() => rilo.copied())
+      .toBe(`INSERT INTO "rilo_ui"."items" ("id", "name", "note") VALUES\n  (2, 'nut; it''s', '');`)
     await button(page, 'Actions for items').click()
     await button(page, 'Details…').click()
     for (const text of ['"note" Nullable(String)', 'ORDER BY (id)'])
@@ -880,6 +1052,10 @@ test.describe('MongoDB', () => {
     await expect(page.locator('#grid')).toContainText('"db": "test"')
     await button(page, 'Activity').click()
     await expect(dialog(page)).toContainText('Operations running on this server.')
+    await page.locator('#dismiss').click()
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('h3')).toHaveText(['Database', 'Users', 'Roles'])
+    await expect(dialog(page)).toContainText('root @ admin')
   })
 
   test('MDB-02 a failed connection explains why', async ({ page, mongodb }) => {
@@ -907,6 +1083,13 @@ test.describe('MongoDB', () => {
     expect((await rows(page))[0]).toEqual([
       '{\n  "_id": 1,\n  "name": "bolt",\n  "big": 9007199254740993,\n  "note": null\n}',
     ])
+    await page.locator('#grid tbody td').nth(1).click({ button: 'right' })
+    await expect(page.locator('#cellMenu button:visible')).toHaveText([
+      'View value…',
+      'Copy value',
+      'Copy document as JSON Lines',
+    ])
+    await page.keyboard.press('Escape')
     await page.locator('#exportData').click()
     await expect(button(dialog(page), 'CSV')).toHaveCount(0)
     const file = join(rilo.dir, 'items.jsonl')
@@ -1033,6 +1216,41 @@ test.describe('Objects', () => {
     expect(indexes).toContain('items_name')
   })
 
+  test('OBJ-10 lists functions, sequences, types and triggers', async ({ page, rilo }) => {
+    await seed(
+      page,
+      rilo,
+      `CREATE FUNCTION rilo_ui.touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN new; END';
+CREATE TRIGGER stamp BEFORE UPDATE ON rilo_ui.items FOR EACH ROW EXECUTE FUNCTION rilo_ui.touch();
+CREATE SEQUENCE rilo_ui.tickets;
+CREATE TYPE rilo_ui.mood AS ENUM ('sad', 'ok');`,
+    )
+    await connect(page, rilo)
+    await page.locator('#tree .schema', { hasText: 'rilo_ui' }).click()
+    // Their groups start closed, so the tables stay easy to find.
+    await expect(object(page, '')).toHaveCount(3)
+    await expect(page.locator('#tree .kind')).toHaveText(['Functions1', 'Sequences1', 'Types1'])
+    await page.locator('#tree .kind', { hasText: 'Functions' }).click()
+    await page.getByRole('button', { name: 'touch(), function', exact: true }).dblclick()
+    await expect(page.locator('#heading')).toHaveText('rilo_ui.touch()')
+    await expect(dialog(page).locator('pre')).toContainText('CREATE OR REPLACE FUNCTION')
+    await button(dialog(page), 'Open in new tab').click()
+    await expect(page.locator('#tabs .active')).toContainText('touch()')
+    await expect(page.locator('.cm-content')).toContainText('BEGIN RETURN new; END')
+    await expect(page.locator('#count')).toBeEmpty()
+
+    await find(page, 'mood')
+    await button(page, 'Actions for mood').click()
+    await expect(page.locator('#actions button:visible')).toHaveText(['Details…'])
+    await button(page, 'Details…').click()
+    await expect(dialog(page)).toContainText("CREATE TYPE rilo_ui.mood AS ENUM ('sad', 'ok');")
+    await button(dialog(page), 'Close').click()
+    await find(page, 'rilo_ui.items')
+    await button(page, 'Actions for items').click()
+    await button(page, 'Details…').click()
+    await expect(dialog(page)).toContainText('TRIGGER stamp BEFORE UPDATE')
+  })
+
   test('OBJ-03 Generate SQL opens drafts that cannot change rows', async ({ page, rilo }) => {
     await connect(page, rilo)
     for (const [kind, sql] of [
@@ -1131,6 +1349,16 @@ test.describe('Objects', () => {
     await expect(session).toHaveCount(0)
   })
 
+  test('OBJ-09 Database info lists the extensions and roles', async ({ page, rilo }) => {
+    await connect(page, rilo)
+    await button(page, 'Database info').click()
+    await expect(page.locator('#heading')).toHaveText('Database info · postgres')
+    const part = (name: string) => dialog(page).locator('section', { hasText: name })
+    await expect(part('Database').first().locator('tbody')).toContainText(/postgres.*UTF8.*[kM]B/)
+    await expect(part('Extensions').locator('tbody')).toContainText('plpgsql')
+    await expect(part('Roles').locator('tbody')).toContainText(/postgres.*yes.*SUPERUSER/)
+  })
+
   test('OBJ-08 Import CSV appends rows, or none if the file is wrong', async ({ page, rilo }) => {
     await connect(page, rilo)
     const file = join(rilo.dir, 'rows.csv')
@@ -1172,8 +1400,15 @@ test.describe('Tabs, drafts and settings', () => {
     const first = await value(page, pid)
     await button(page, 'New query').click()
     const second = await value(page, pid)
-    await connect(page, rilo, { alias: 'Second', database: 'template1' })
+    await connect(page, rilo, {
+      alias: 'Second',
+      database: 'template1',
+      environment: 'Test',
+    })
     const third = await value(page, pid)
+    // A tab names its engine, and its environment or else its host.
+    await expect(tab(page, 'First').first()).toHaveText('PG First · 127.0.0.1 · Query 1')
+    await expect(tab(page, 'Second')).toHaveText('PG Second TEST · Query 3')
     expect(await value(page, 'SELECT current_database();')).toBe('template1')
     expect(new Set([first, second, third]).size).toBe(3)
     await expect(page.locator('#databases .connected')).toHaveCount(2)
@@ -1193,11 +1428,11 @@ test.describe('Tabs, drafts and settings', () => {
     await run(page, 'BEGIN;')
     await run(page, 'DELETE FROM rilo_ui.items;')
     await button(tab(page, 'TX'), 'Close tab').click()
-    await expect(dialog(page)).toContainText('Any open transaction in this tab will roll back')
+    await expect(dialog(page)).toContainText('The open transaction in this tab will roll back')
     await button(dialog(page), 'Close').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(2)
     await button(tab(page, 'TX'), 'Close tab').click()
-    await button(dialog(page), 'Discard and close').click()
+    await button(dialog(page), 'Roll back and close').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(1)
     expect(await value(page, 'SELECT count(*) FROM rilo_ui.items;')).toBe('3')
     await button(page, 'New query').click()
@@ -1228,9 +1463,9 @@ test.describe('Tabs, drafts and settings', () => {
     for (const tab of await shown.all()) await expect(tab).toBeInViewport({ ratio: 1 })
     await more.click()
     await expect(list.getByRole('button')).toHaveCount(hidden)
-    await list.getByRole('button', { name: 'Many · Query 2', exact: true }).click()
+    await list.getByRole('button', { name: /Many · 127\.0\.0\.1 · Query 2$/ }).click()
     await expect(list).toBeHidden()
-    await expect(page.locator('#tabs .active')).toHaveText('Many · Query 2')
+    await expect(page.locator('#tabs .active')).toHaveText('PG Many · 127.0.0.1 · Query 2')
     await expect(page.locator('#tabs .active')).toBeInViewport({ ratio: 1 })
     const before = await shown.count()
     await more.click()
@@ -1242,6 +1477,113 @@ test.describe('Tabs, drafts and settings', () => {
     await expect(shown).toHaveCount(before)
     while (await more.isVisible()) await button(page.locator('#tabs .active'), 'Close tab').click()
     await expect(shown).toHaveCount(await page.locator('#tabs .tab').count())
+  })
+
+  test('TAB-04 a renamed tab keeps its name after a restart', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'Names' })
+    await write(page, 'SELECT 1;')
+    // The window is a new page after the restart.
+    const active = () => page.locator('#tabs .active')
+    await active().getByRole('button').first().dblclick()
+    await expect(dialog(page).getByLabel('Name')).toHaveValue('Query 1')
+    await dialog(page).getByLabel('Name').fill('Sales: May/June')
+    await page.keyboard.press('Enter')
+    await expect(dialog(page)).toBeHidden()
+    await expect(active()).toContainText('· Sales: May/June')
+    await button(page, 'New query').click()
+    await active().click({ button: 'right' })
+    await button(page.locator('#tabMenu'), 'Close').click()
+    await expect(page.locator('#tabs .tab')).toHaveCount(1)
+    await rilo.quit()
+    expect(readdirSync(join(rilo.profiles, 'drafts'))).toEqual([
+      expect.stringMatching(/_Sales%3A May%2FJune\.sql$/),
+    ])
+    await rilo.start()
+    await expect(active()).toContainText('· Sales: May/June')
+    await active().click({ button: 'right' })
+    await button(page.locator('#tabMenu'), 'Rename…').click()
+    await dialog(page).getByLabel('Name').fill('<b>Later')
+    await button(dialog(page), 'Rename').click()
+    await expect(active()).toContainText('· <b>Later')
+    await rilo.quit()
+    expect(readdirSync(join(rilo.profiles, 'drafts'))).toEqual([
+      expect.stringMatching(/_%3Cb%3ELater\.sql$/),
+    ])
+  })
+
+  test('TAB-05 closed tabs can be found, reopened and deleted', async ({ page, rilo }) => {
+    await seed(page, rilo)
+    await connect(page, rilo, { alias: 'First' })
+    const closeActive = () => button(page.locator('#tabs .active'), 'Close tab').click()
+    const list = page.locator('#closedList')
+    const items = list.locator('.list .row')
+    // An unused starter query and a preview are not worth keeping.
+    await button(page, 'New query').click()
+    await closeActive()
+    await page.keyboard.press('Control+p')
+    await page.keyboard.insertText('rilo_ui.items')
+    await page.getByRole('button', { name: 'items, table' }).dblclick()
+    await expect(page.locator('#tabs .tab')).toHaveCount(2)
+    await expect(page.locator('#count')).toHaveText(/3 rows/)
+    await closeActive()
+    await button(page, 'Closed tabs').click()
+    await expect(list).toHaveText('Tabs with SQL appear here after you close them.')
+    await button(dialog(page), 'Close').click()
+
+    await write(page, 'SELECT 1 AS monthly_sales;')
+    // Nobody can edit the tab while a slow disk still moves its file.
+    let answer = () => {}
+    const slow = new Promise<void>((resolve) => (answer = resolve))
+    await page.route('**/wails/runtime**', async (route) => {
+      await slow
+      await route.continue()
+    })
+    await closeActive()
+    await expect(page.locator('#tabs .tab')).toHaveCount(0)
+    answer()
+    await connect(page, rilo, { alias: 'Second' })
+    await write(page, 'SELECT 2 AS stock;')
+    await page.locator('#tabs .active').getByRole('button').first().dblclick()
+    await dialog(page).getByLabel('Name').fill('Stock report')
+    await button(dialog(page), 'Rename').click()
+    await closeActive()
+
+    // Opening a database without tabs offers its closed ones first.
+    await page.locator('#databases button', { hasText: 'Second' }).click()
+    await expect(page.locator('#heading')).toHaveText('Closed tabs')
+    await expect(list.locator('h3')).toHaveText(['Second', 'Other connections'])
+    await expect(items).toHaveText([/^Stock report.*SELECT 2 AS stock;/, /monthly_sales.*First/])
+    await dialog(page).getByLabel('Find closed tab').fill('MONTHLY')
+    await expect(items).toHaveCount(1)
+    await dialog(page).getByLabel('Find closed tab').fill('')
+    await items.first().getByRole('button').first().click()
+    await expect(dialog(page)).toBeHidden()
+    // It takes the place of the unused starter query.
+    await expect(page.locator('#tabs .tab')).toHaveCount(1)
+    await expect(page.locator('#tabs .active')).toContainText('Stock report')
+    await expect(page.locator('.cm-content')).toHaveText('SELECT 2 AS stock;')
+
+    await button(page, 'Closed tabs').click()
+    await expect(items).toHaveCount(1)
+    await items.getByRole('button', { name: /^Delete/ }).click()
+    await expect(items).toContainText('Delete forever')
+    await page.keyboard.press('Tab')
+    await expect(items).not.toContainText('Delete forever')
+    await items.getByRole('button', { name: /^Delete/ }).click()
+    await items.getByRole('button', { name: /^Delete/ }).click()
+    await expect(items).toHaveCount(0)
+    const closed = join(rilo.profiles, 'drafts', 'closed')
+    expect(readdirSync(closed)).toEqual([])
+    await button(dialog(page), 'Close').click()
+
+    // A tab whose SQL cannot be kept stays open.
+    rmSync(closed, { recursive: true })
+    writeFileSync(closed, '')
+    await closeActive()
+    await expect(dialog(page)).toContainText('closed')
+    await button(dialog(page), 'Close').click()
+    await expect(page.locator('#tabs .active')).toContainText('Stock report')
+    await expect(page.locator('.cm-content')).toHaveText('SELECT 2 AS stock;')
   })
 
   test('DRF-01 quitting saves the SQL and restarting restores it offline', async ({
@@ -1261,9 +1603,30 @@ test.describe('Tabs, drafts and settings', () => {
     await expect(page.locator('#status')).toHaveText('Disconnected')
     await expect(page.locator('#count')).toBeEmpty()
     await button(page.locator('#tabs .active'), 'Close tab').click()
-    await button(dialog(page), 'Discard and close').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(0)
-    expect(readdirSync(folder)).toEqual([])
+    await expect.poll(() => readdirSync(folder)).toEqual(['closed'])
+    expect(readdirSync(join(folder, 'closed'))).toEqual([file])
+  })
+
+  test('DRF-06 quitting right after closing a tab keeps its SQL', async ({ page, rilo }) => {
+    await connect(page, rilo)
+    await write(page, 'SELECT 1 AS last_words;')
+    let hold = () => {}
+    const held = new Promise<void>((resolve) => (hold = resolve))
+    await page.route('**/wails/runtime**', async (route) => {
+      if (route.request().postData()?.includes('last_words')) {
+        hold()
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      await route.continue()
+    })
+    await button(page.locator('#tabs .active'), 'Close tab').click()
+    await expect(page.locator('#tabs .tab')).toHaveCount(0)
+    await held
+    await rilo.quit()
+    const closed = join(rilo.profiles, 'drafts', 'closed')
+    const [file] = readdirSync(closed)
+    expect(readFileSync(join(closed, file), 'utf8')).toBe('SELECT 1 AS last_words;')
   })
 
   test('DRF-02 a failed save on quit offers to keep working or quit', async ({ page, rilo }) => {

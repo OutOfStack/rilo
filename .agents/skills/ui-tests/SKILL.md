@@ -64,8 +64,8 @@ Each test starts disconnected. Tests that call `seed` start with this data:
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| CON-01 | Launch with no profiles. Click **Add a connection**. | Footer shows **Disconnected** and **Activity** is disabled. Port is 5432, database `postgres`. **Use TLS** and **Read-only mode** are on, **Remember** is off. |
-| CON-02 | Toggle **Use TLS**. Set **Environment** to Prod. Turn **Read-only mode** off, connect and edit the connection. | The hint warns only while TLS is off. The alias placeholder follows the environment. Prod checks **Read-only mode**. After turning it off and connecting, the header shows **Writes enabled** and the choice is saved. |
+| CON-01 | Launch with no profiles. Click **Add a connection**. | Footer shows **Disconnected**. **Database info** and **Activity** are disabled. Port is 5432, database `postgres`. **Use TLS** and **Read-only mode** are on, **Remember** is off. |
+| CON-02 | Toggle **Use TLS**. Set **Environment** to Prod. Turn **Read-only mode** off, connect and edit the connection. | The hint warns only while TLS is off. The alias placeholder follows the environment and shows **R/O** only in read-only mode. Prod checks **Read-only mode**. After turning it off and connecting, the header shows **Writes enabled**, **Databases** shows no lock and the choice is saved. |
 | CON-03 | Fill the form. Click **Test connection**, then close. | Shows version, database, user and latency. Nothing is saved or connected. |
 | CON-04 | Save & connect with an alias and Prod. Run the starter query. | Header shows alias, **PROD** and **Read-only**. Footer shows version, endpoint and **Unencrypted**. The query returns `postgres`, `postgres`. |
 | CON-05 | Connect with a wrong password, a missing database, TLS against a non-TLS server, a closed port. | Each shows its own reason. The form stays usable and Rilo stays disconnected. |
@@ -77,6 +77,8 @@ Each test starts disconnected. Tests that call `seed` start with this data:
 | CON-11 | Set `connect_timeout_seconds = 0` and connect. | The error states the allowed range. |
 | CON-12 | Connect with **Remember** on. Edit the connection, type a wrong password and **Save & connect**. Reconnect without typing one. | The first attempt fails. The remembered password still works. |
 | CON-13 | Run a query, disconnect, change **Database** and save. | The old results are cleared. The SQL stays. |
+| CON-14 | Save two databases and connect to a third. Drag it above the first and then below it. Press `Alt+Down`, then `Alt+Up`. | The list follows each move and keeps the focus on the moved row. The database stays connected. `profiles.json` has the new order. |
+| CON-15 | Right-click a connected database and choose **Duplicate**. Rename the copy with **Edit connection**, then open its menu with `Shift+F10` and choose **Delete**. | While connected, **Edit connection** and **Delete** are disabled and the menu says why. Delete asks first. The list follows each step and the first database stays connected. |
 
 ### TLS
 
@@ -107,6 +109,8 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | SQL-12 | Select NULL, an empty string, the text `NULL` and HTML. | Only the real NULL is styled as NULL. HTML appears as text. |
 | SQL-13 | Export 3 rows as CSV and as JSON Lines. | Both files are written. CSV flattens NULL and escapes `=1+1`. JSON Lines keeps NULL and empty string distinct. |
 | SQL-14 | Type `SELECT * FROM ite`, press Enter and run. Type `SELECT * FROM rilo_ui.`, then `SELECT * FROM rilo_ui.items x WHERE x.`. Add a column and type its name in an `UPDATE`. | `items` is suggested first and inserted as `rilo_ui.items`. The dots list only the three objects of that schema and the three columns. The new column is suggested. |
+| SQL-15 | Right-click cells and copy a value, one row, and rows 1 and 3 selected by their numbers. Run the copied `INSERT`. | Values and rows are copied as CSV, JSON Lines and `INSERT` with the name of the table. A row outside the selection is copied alone. **Copy value** is disabled for NULL. In a new result, Shift selects from the first row. |
+| SQL-16 | Double-click a JSON value and click **Copy**. Move to a long text with the arrow key and press Enter. | JSON is spread over lines with its numbers exact, and the original is copied. The long text is shown whole. |
 
 ### SQLite
 
@@ -114,9 +118,9 @@ The tests create the database files with Node's own SQLite.
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| LITE-01 | Choose **SQLite**. Cancel **Choose file…**, then pick a file. Test, connect, run the starter query, disconnect and reconnect. | The form has no host, username, password or TLS. The alias placeholder is the file name. Badge, header and footer show SQLite and the path. **Activity** is disabled. Reconnecting asks for no password. |
+| LITE-01 | Choose **SQLite**. Cancel **Choose file…**, then pick a file. Test, connect, run the starter query, disconnect and reconnect. | The form has no host, username, password or TLS. The alias placeholder is **R/O** and the file name. Badge, header and footer show SQLite and the path. **Databases** shows the read-only lock. **Database info** shows the size of the file and **Activity** is disabled. Reconnecting asks for no password. |
 | LITE-02 | Connect with a relative path, a missing file and a text file. | Each shows its own reason. The missing file is not created. |
-| LITE-03 | Preview a table, open **Details**, type an alias and a dot, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The columns are suggested. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
+| LITE-03 | Preview a table, copy a row as `INSERT`, open **Details**, type an alias and a dot, roll back a `DELETE`, import 2 valid rows, then a file that repeats a unique name. | A BLOB shows as `X'00FF'`. The columns are suggested. The rollback restores the rows. The bad file names data row 2 and adds nothing. |
 | LITE-04 | In read-only mode run `DELETE` and `WITH … DELETE`. | Both are refused, **Import CSV** is disabled and the file is unchanged. |
 | LITE-05 | Run a `CREATE TRIGGER` with the cursor in it. Select a missing column. Cancel an endless query. | The whole trigger runs as L1–4. The error shows position 8. **Statement cancelled.** |
 
@@ -126,9 +130,9 @@ These start a second container, `rilo-ui-test-clickhouse`, from `clickhouse-serv
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| CH-01 | Choose **ClickHouse**. Toggle **Use TLS** with the usual port, then with another. Test, connect, run the starter query and open **Activity**. | The port follows TLS between 8443 and 8123 and another port stays. Badge and footer show ClickHouse. Activity lists running queries. |
+| CH-01 | Choose **ClickHouse**. Toggle **Use TLS** with the usual port, then with another. Test, connect, run the starter query and open **Activity** and **Database info**. | The port follows TLS between 8443 and 8123 and another port stays. Badge and footer show ClickHouse. Activity lists running queries. Database info lists users, roles, grants, functions, disks and cluster nodes. |
 | CH-02 | Connect with a wrong password, a missing database and TLS against a non-TLS port. | Each shows its own reason. The last one names the usual ports. Rilo stays disconnected. |
-| CH-03 | Preview a table, open **Details**, generate UPDATE, type an alias and a dot, import 2 valid rows, then a file with a bad number. | Details lists types and keys. The draft is `ALTER TABLE … UPDATE`. The columns are suggested. The question says there is no transaction. The bad file names data row 2 and column id and adds nothing. |
+| CH-03 | Preview a table, copy a row as `INSERT`, open **Details**, generate UPDATE, type an alias and a dot, import 2 valid rows, then a file with a bad number. | Details lists types and keys. The draft is `ALTER TABLE … UPDATE`. The columns are suggested. The question says there is no transaction. The bad file names data row 2 and column id and adds nothing. |
 | CH-04 | In read-only mode run `CREATE`, `WITH … INSERT INTO FUNCTION`, `SET readonly = 0` and a query with `SETTINGS`. | The first three are refused. The query runs. |
 | CH-05 | Run a script with `SET`, a `#` comment and a missing column. Read the setting again. Cancel an endless query and read it once more. | The error names statement 3 and code 47, and the fourth does not run. The setting lasts in the tab, also after **Statement cancelled.** |
 
@@ -138,9 +142,9 @@ These start a container named `rilo-ui-test-mongodb` from `mongo:9.0`. To use an
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| MDB-01 | Choose **MongoDB**. Test without a username, then with one. Connect, run the starter command and open **Activity**. | Port is 27017 and database `test`. The first test says that the server requires a username. Badge and footer show MongoDB. Activity explains which operations it lists. |
+| MDB-01 | Choose **MongoDB**. Test without a username, then with one. Connect, run the starter command and open **Activity** and **Database info**. | Port is 27017 and database `test`. The first test says that the server requires a username. Badge and footer show MongoDB. Activity explains which operations it lists. Database info lists the size, users and roles. |
 | MDB-02 | Connect with a wrong password, then with TLS against a non-TLS server. | Each shows its own reason. Rilo stays disconnected. |
-| MDB-03 | Create a collection, an index and a view in a script. Preview, export, open **Details**, generate a delete and type a command. | The objects appear by themselves. Documents keep 64-bit integers and field order. Only **JSON Lines** is offered. The draft deletes nothing. Collections and fields are suggested. **Import CSV** is disabled. |
+| MDB-03 | Create a collection, an index and a view in a script. Preview, export, open **Details**, generate a delete and type a command. | The objects appear by themselves. Documents keep 64-bit integers and field order. Only **JSON Lines** is offered for export and copying. The draft deletes nothing. Collections and fields are suggested. **Import CSV** is disabled. |
 | MDB-04 | In read-only mode run `insert` and an `aggregate` with `$out`. | Both are refused and nothing is written. |
 | MDB-05 | Run the second of two commands, a script with a duplicate key, a shell method and invalid text. Cancel a slow query. | The error names command 2 and the third does not run. The others explain the notation or name the line. **Statement cancelled.** |
 
@@ -156,19 +160,24 @@ These start a container named `rilo-ui-test-mongodb` from `mongo:9.0`. To use an
 | OBJ-06 | Create a table. Drop it in a transaction, then **Commit**. Create a table from another session, then **Refresh objects**. Collapse the schema. | The first table appears by itself and leaves only after the commit. The other one appears after refreshing. Collapsing hides it. |
 | OBJ-07 | Click **Activity** after a query. Click **Refresh** after another session opens, then after it closes. | Lists sessions named `Rilo` with the time connected and the time in their state. The other session appears, then disappears. |
 | OBJ-08 | Import 2 valid rows. Import a file whose second row repeats a key. | The question shows target and first row, then 2 rows are in the table with an empty string kept. The bad file names data row 2 and adds nothing. |
+| OBJ-09 | Click **Database info**. | Lists the database with its size, the extensions, and the roles with their attributes. |
+| OBJ-10 | Open a schema with a function, a sequence, a type and a trigger. Double-click the function and click **Open in new tab**. Open **Details** on the type and on the table. | The three groups start closed. The definition opens in a tab without running. A type offers only **Details**. The table lists its trigger. |
 
 ### Tabs, drafts and settings
 
 | ID | Steps | Expected |
 | --- | --- | --- |
-| TAB-01 | Run `pg_backend_pid()` in two tabs and on a connection to `template1`. Switch back. | Three different PIDs. Each tab keeps its result, its session and its database. |
-| TAB-02 | Delete rows in a transaction and close the tab. Dismiss, then **Discard and close**. Close an empty tab. | Dismissing keeps the tab. Discarding rolls back, leaving 3 rows. The empty tab closes without a question. |
+| TAB-01 | Run `pg_backend_pid()` in two tabs and on a Test connection to `template1`. Switch back. | Three different PIDs. Tabs show the engine badge, and **TEST** or else the host. Each tab keeps its result, its session and its database. |
+| TAB-02 | Delete rows in a transaction and close the tab. Dismiss, then **Roll back and close**. Close an empty tab. | Dismissing keeps the tab. Closing rolls back, leaving 3 rows. The empty tab closes without a question. |
 | TAB-03 | Open 12 tabs. Click the arrow and choose `Query 2`. Open the list again, then narrow and widen the window. Close tabs until the arrow disappears. | Only whole tabs show and nothing scrolls. The arrow counts and lists the hidden tabs. The open tab is always visible. Resizing closes the list. |
-| DRF-01 | Write SQL, quit, restart, then discard the tab. | One `.sql` file holds the exact text. Restart restores it disconnected and without results. Discarding deletes the file. |
+| TAB-04 | Double-click a tab and name it `Sales: May/June`. Close another tab from its right-click menu. Quit, restart and rename the first tab to `<b>Later`. | The name returns after the restart. HTML in a name appears as text. The tab has one `.sql` file, which carries its name. |
+| TAB-05 | Close an unused query, a preview, and two tabs with own SQL on different databases, one of them named. Open the second database, search the list and reopen its tab. Delete the other one. Block the closed folder and close the last tab. | Only the two tabs with own SQL are listed. The list opens by itself with the current database first. The reopened tab replaces the unused query. Deleting needs a second click and removes the file. A tab disappears before its file has moved, and returns with its SQL if that fails. |
+| DRF-01 | Write SQL, quit, restart, then close the tab. | One `.sql` file holds the exact text. Restart restores it disconnected and without results. Closing moves the file to the folder `closed` without a question. |
 | DRF-02 | Make the draft folder unusable and quit. | Rilo reports the failure. Closing the message keeps the SQL and shows **Autosave failed**. **Quit without saving** closes Rilo. |
 | DRF-03 | Edit SQL and let three minutes pass. The test moves the clock. | The `.sql` file is written and the **Unsaved** mark disappears. |
 | DRF-04 | Make one of two drafts unwritable, edit both and quit. | Rilo reports the failure. The other draft is saved. |
 | DRF-05 | Make one of two drafts unreadable and start Rilo. | Rilo names the file and restores the other tab. |
+| DRF-06 | Write SQL, close the tab and quit while a slow disk still moves its file. | Rilo waits for the file. The closed folder holds the exact SQL. |
 | SET-01 | Turn on **Disconnect the previous database…**. Connect to two databases. Restart. | The first disconnects and keeps its tab. The setting is still on after the restart. |
 | SET-02 | Save a draft, then **Choose folder…**. Cancel, choose again and save settings. Edit, quit and restart. | Cancelling changes nothing. The draft is copied on save. Later edits go only to the new folder and are restored from it. The old file is unchanged. |
 | SET-03 | Switch the system between light and dark. Choose **Dark**, restart, then choose **Light** and **System**. | **System** follows the change at once. A chosen theme applies on save, ignores the system and is still used after the restart. |
@@ -218,6 +227,8 @@ Record each ID as pass, fail or not run, with what appeared on screen. Do not ma
 | MAN-08 | With `RILO_DATA_DIR` set to one folder, launch `build/bin/Rilo.exe` twice. Minimize the first window before the second launch. | The first window returns. No second window opens. |
 | MAN-09 | Drag the window by an empty part of the header. Double-click the header, then drag it down. Right-click the header of the normal window, then of the maximized one. Drag the top edge. Press `Win+Left`. | The window moves, maximizes, restores with the **Maximize** icon, resizes and snaps. The window menu offers **Move**, **Size** and **Maximize** on a normal window and only **Restore** of these four on a maximized one. |
 | MAN-10 | Add a connection, choose **SQLite** and click **Choose file…**. Pick a `.db` file, then **Save & connect**. | The dialog lists only SQLite files until **All files** is chosen. The path fills in, Rilo connects and the tables appear. |
+| MAN-11 | Run `SELECT * FROM (VALUES ('Zoë', 'Привет'), ('Bob', E'two\nlines')) AS v(name, note);`. Right-click `Привет` and choose **Copy value**. Select both rows by their numbers, then copy them as CSV and as `INSERT`. Paste into Notepad after each copy. | Each paste shows the last copied text with every letter intact. CSV has the header `name,note` and two rows. `INSERT` names `table_name` and both rows. `two` and `lines` are on separate lines in both, inside quotes. |
+| MAN-12 | Right-click the connection and choose **Duplicate** twice, saving each under its own alias. Drag the last database above the first with the mouse, then below the second. Drag one and drop it on the editor. | A line shows where the database will land, and it lands there. Dropping it on the editor changes neither the order nor the SQL. |
 
 ## Adding a case
 

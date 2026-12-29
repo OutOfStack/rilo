@@ -1,11 +1,15 @@
 import type { EditorState } from '@codemirror/state'
 import * as api from './api'
+import type { app } from './api'
 import { Application, Events } from '@wailsio/runtime'
 import { $, btn, escape as h, input, modal, reason, setTheme, show } from './ui'
 
 interface DraftTab {
   id: string
   profileID: string
+  title: string
+  /** The title is not a number that Rilo gave. */
+  named: boolean
   state: EditorState
 }
 
@@ -30,10 +34,11 @@ export function changed(tab: DraftTab) {
 async function writeDrafts() {
   const errors: unknown[] = []
   for (const t of pending) {
-    const doc = t.state.doc
+    const { doc } = t.state,
+      draft = draftOf(t)
     try {
-      await api.SaveDraft({ ID: t.id, ProfileID: t.profileID, SQL: doc.toString() })
-      if (t.state.doc === doc) pending.delete(t)
+      await api.SaveDraft(draft)
+      if (t.state.doc === doc && (!t.named || t.title === draft.Title)) pending.delete(t)
     } catch (err) {
       // One unwritable file must not keep the other tabs from being saved.
       errors.push(err)
@@ -85,12 +90,22 @@ Events.On('flush-drafts', async () => {
   void Application.Quit()
 })
 
-export async function discard(t: DraftTab) {
-  // Keep the periodic writer from recreating a discarded file.
+const draftOf = (t: DraftTab): app.Draft => ({
+  ID: t.id,
+  ProfileID: t.profileID,
+  Title: t.named ? t.title : '',
+  SQL: t.state.doc.toString(),
+  Closed: 0,
+})
+
+/** Moves the text of a closing tab to the closed ones, or deletes it. */
+export async function close(t: DraftTab, keep: boolean) {
+  // Keep the periodic writer from recreating the file.
   const dirty = pending.delete(t)
   try {
     await saving?.catch(() => {})
-    await api.DeleteDraft(t.id, t.profileID)
+    if (keep) await api.CloseDraft(draftOf(t))
+    else await api.DeleteDraft(t.id, t.profileID)
   } catch (err) {
     if (dirty) changed(t)
     throw err
@@ -110,7 +125,7 @@ export async function settings(tabs: DraftTab[], manage: () => void) {
  <label>Theme<select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <div class="row"><strong>SQL autosave folder</strong><button class="outline push" id="folder" type="button">Choose folder…</button></div>
  <p class="target" id="folderPath"></p>
- <p class="note">Rilo saves editor text as plain .sql files every three minutes and before quitting. Changing folders copies open tabs and leaves previous files in place.</p>
+ <p class="note">Rilo saves editor text as plain .sql files every three minutes and before quitting. Closed tabs stay in its closed folder until you delete them. Changing folders copies open and closed tabs and leaves previous files in place.</p>
  <label class="row"><input type="checkbox" id="disconnectPrevious">Disconnect the previous database when connecting to another</label>
  <p class="note">Open tabs stay available. Running queries and transactions prevent automatic disconnect. Set idle_timeout_minutes in each connection’s advanced file (30 by default, 0 to disable).</p>
  <div class="row"><button id="manage" type="button" class="outline">Manage connections</button><button type="submit" class="primary push" id="applySettings">Save settings</button></div></form>`,

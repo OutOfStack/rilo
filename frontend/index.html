@@ -20,6 +20,7 @@
       <span id="guard" class="row guard"></span>
       <button id="reconnect" class="outline" hidden>Reconnect</button>
       <span class="push"></span><i class="sep"></i>
+      <button id="databaseInfo" disabled><i data-i="db"></i>Database info</button>
       <button id="activity" disabled><i data-i="activity"></i>Activity</button>
       <button id="settings" aria-label="Settings" title="Settings">
         <i data-i="settings"></i>
@@ -69,6 +70,9 @@
       <div id="tabBar">
         <div id="tabs"></div>
         <button id="newTab" aria-label="New query"><i data-i="plus"></i></button>
+        <button id="closedTabs" aria-label="Closed tabs" title="Closed tabs">
+          <i data-i="history"></i>
+        </button>
         <button id="moreTabs" class="push" popovertarget="tabList" hidden>
           <i data-i="down"></i><span></span>
         </button>
@@ -131,7 +135,27 @@
     <button id="closeWindow" aria-label="Close window"><i data-i="x"></i></button>
   </div>
   <div id="tabList" popover></div>
-  <div id="actions" popover>
+  <div id="dbMenu" class="menu" popover>
+    <h3 id="dbName"></h3>
+    <button id="dbEdit">Edit connection…</button>
+    <button id="dbCopy">Duplicate…</button>
+    <button id="dbDelete" class="danger">Delete…</button>
+    <p id="dbHint" class="note">Disconnect to edit or delete.</p>
+  </div>
+  <div id="tabMenu" class="menu" popover>
+    <h3 id="tabMenuName"></h3>
+    <button id="tabRename">Rename…</button>
+    <button id="tabClose">Close</button>
+  </div>
+  <div id="cellMenu" class="menu" popover>
+    <h3 id="cellName"></h3>
+    <button id="viewValue">View value…</button>
+    <button id="copyValue">Copy value</button>
+    <button id="copyCSV"></button>
+    <button id="copyJSON"></button>
+    <button id="copyInsert"></button>
+  </div>
+  <div id="actions" class="menu" popover>
     <h3 id="objectName"></h3>
     <button id="preview">Preview rows<small class="push">Enter</small></button>
     <button id="details">Details…</button>

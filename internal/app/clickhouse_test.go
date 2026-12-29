@@ -321,6 +321,50 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 	require.ErrorContains(t, err, "Statement cancelled after timeout. Later rows may have been added too. ClickHouse did not confirm that it stopped the statement")
 }
 
+func Test_ClickHouse_DatabaseInfo(t *testing.T) {
+	t.Parallel()
+	a, p, password, _ := clickhouseApp(t)
+	w, err := a.Connect(p, password, "")
+	require.NoError(t, err)
+	user, role := p.Database+"_user", p.Database+"_role"
+	exec := func(sql string) { t.Helper(); commands(t, a, w.Token, sql) }
+	exec("CREATE ROLE " + role)
+	defer exec("DROP ROLE " + role)
+	exec("CREATE USER " + user + " IDENTIFIED WITH sha256_password BY 'limited'")
+	defer exec("DROP USER " + user)
+	exec("GRANT " + role + " TO " + user)
+	exec("GRANT SELECT, INSERT ON " + p.Database + ".* TO " + role)
+	exec("GRANT SELECT(a) ON " + p.Database + ".t TO " + user + " WITH GRANT OPTION")
+	exec("REVOKE SELECT ON " + p.Database + ".secret FROM " + role)
+
+	exec("CREATE FUNCTION " + role + " AS (x) -> x + 1")
+	defer exec("DROP FUNCTION " + role)
+
+	info := databaseInfo(t, a, w.Token)
+	require.Equal(t, []string{"Users", "Roles", "Grants", "Functions", "Disks", "Cluster nodes"}, info.names)
+	for name, message := range info.errors {
+		require.Empty(t, message, name)
+	}
+	require.Contains(t, info.rows["Users"], user+"|sha256_password|all|")
+	require.Contains(t, info.rows["Roles"], role+"|"+user+"|")
+	require.Contains(t, info.rows["Grants"], role+"|GRANT|"+p.Database+".*|INSERT, SELECT|no")
+	require.Contains(t, info.rows["Grants"], role+"|REVOKE|"+p.Database+".secret|SELECT|no")
+	require.Contains(t, info.rows["Grants"], user+"|GRANT|"+p.Database+".t (a)|SELECT|yes")
+	require.Contains(t, info.rows["Functions"], role+"|SQLUserDefined|CREATE FUNCTION "+role+" AS x -> (x + 1)")
+	require.Regexp(t, `^default\|Local\|/var/lib/clickhouse/\|`, info.rows["Disks"])
+
+	p.ID, p.Username = a.NewProfile().ID, user
+	limited, err := a.Connect(p, "limited", "")
+	require.NoError(t, err)
+	info = databaseInfo(t, a, limited.Token)
+	require.Contains(t, info.rows["Functions"], role, "every user may see functions")
+	delete(info.errors, "Functions")
+	require.Len(t, info.errors, 5)
+	for name, message := range info.errors {
+		require.Contains(t, message, "Not enough privileges", name)
+	}
+}
+
 // Rilo must not depend on settings that an administrator locked.
 func Test_ClickHouse_LockedSettings(t *testing.T) {
 	t.Parallel()

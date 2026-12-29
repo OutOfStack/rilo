@@ -150,6 +150,13 @@ func (a *App) DeleteProfile(id string) error {
 	return a.store.Delete(id)
 }
 
+// MoveProfile puts a profile at position to of the list. It can be connected.
+func (a *App) MoveProfile(id string, to int) error {
+	a.profilesMu.Lock()
+	defer a.profilesMu.Unlock()
+	return a.store.Move(id, to)
+}
+
 func (a *App) using(id string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -426,4 +433,14 @@ func (a *App) Activity(token string) (engine.Outcome, error) {
 	}
 	defer done()
 	return s.conn.Activity(ctx), nil
+}
+
+// DatabaseInfo describes the database and its server, such as users, roles and extensions.
+func (a *App) DatabaseInfo(token string) ([]engine.Section, error) {
+	ctx, s, done, err := a.leaseMetadata(token, false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return s.conn.Overview(ctx), nil
 }

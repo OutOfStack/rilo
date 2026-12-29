@@ -18,6 +18,35 @@ func sqliteProfile(a *app.App, path string) profiles.Profile {
 	return profiles.Profile{ID: a.NewProfile().ID, Engine: profiles.SQLite, Database: path}
 }
 
+type overview struct {
+	names        []string
+	rows, errors map[string]string
+}
+
+// databaseInfo joins the cells of each section with | and its rows with new lines.
+func databaseInfo(t *testing.T, a *app.App, token string) overview {
+	t.Helper()
+	list, err := a.DatabaseInfo(token)
+	require.NoError(t, err)
+	info := overview{rows: map[string]string{}, errors: map[string]string{}}
+	for _, s := range list {
+		info.names = append(info.names, s.Name)
+		info.errors[s.Name] = s.Error
+		rows := make([]string, len(s.Result.Rows))
+		for n, row := range s.Result.Rows {
+			cells := make([]string, len(row))
+			for i, v := range row {
+				if v != nil {
+					cells[i] = *v
+				}
+			}
+			rows[n] = strings.Join(cells, "|")
+		}
+		info.rows[s.Name] = strings.Join(rows, "\n")
+	}
+	return info
+}
+
 func Test_SQLite_Session(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -96,6 +125,8 @@ SELECT id, name, price, data, 9007199254740993 AS big FROM items ORDER BY id; --
 	require.Contains(t, d.Columns, `"price" REAL DEFAULT 1.5`)
 	require.Equal(t, []string{`PRIMARY KEY ("id")`, `UNIQUE ("name")`}, d.Constraints)
 	require.True(t, strings.HasPrefix(d.DDL, "CREATE TABLE items"))
+	require.Len(t, d.Triggers, 1)
+	require.Contains(t, d.Triggers[0], "CREATE TRIGGER fix AFTER INSERT")
 	d, err = a.Details(w.Token, catalog[3])
 	require.NoError(t, err)
 	require.Equal(t, []string{`FOREIGN KEY ("item") REFERENCES "items" ("id") ON DELETE CASCADE`}, d.Constraints)
@@ -118,6 +149,10 @@ SELECT id, name, price, data, 9007199254740993 AS big FROM items ORDER BY id; --
 	require.Equal(t, "UNIQUE constraint failed: items.id. Earlier statements ran.", out.Error)
 	require.Len(t, out.Results, 3)
 	require.Contains(t, run("a", "INSERT INTO items VALUES (?, 'x', 1, 1)", 500).Error, "Replace parameters")
+
+	info := databaseInfo(t, a, w.Token)
+	require.Equal(t, []string{"File"}, info.names)
+	require.Regexp(t, `^\d+ KB\|0 KB\|UTF-8\|(wal|delete)\|0$`, info.rows["File"])
 
 	// Tabs have separate sessions and an open transaction blocks disconnecting.
 	require.Equal(t, "T", run("a", "BEGIN; DELETE FROM items", 500).Tx)
