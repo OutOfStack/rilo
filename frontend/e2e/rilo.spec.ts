@@ -1502,11 +1502,12 @@ test.describe('Tabs, drafts and settings', () => {
     await expect(active()).toContainText('· Sales: May/June')
     await active().click({ button: 'right' })
     await button(page.locator('#tabMenu'), 'Rename…').click()
-    await dialog(page).getByLabel('Name').fill('Later')
+    await dialog(page).getByLabel('Name').fill('<b>Later')
     await button(dialog(page), 'Rename').click()
+    await expect(active()).toContainText('· <b>Later')
     await rilo.quit()
     expect(readdirSync(join(rilo.profiles, 'drafts'))).toEqual([
-      expect.stringMatching(/_Later\.sql$/),
+      expect.stringMatching(/_%3Cb%3ELater\.sql$/),
     ])
   })
 

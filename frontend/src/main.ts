@@ -225,13 +225,15 @@ function renderTabs() {
       (p ? db.badge(p) : icon('code')) +
       ` <span>${h(label)}</span> ` +
       (place ? place + ' ' : '') +
-      '<span>· ' +
-      h(t.title) +
-      (t.running ? ' …' : t.out?.Tx === 'T' ? ' · TX' : t.out?.Tx === 'E' ? ' · Failed' : '') +
-      '</span></button><button class="close" aria-label="Close tab">' +
+      '<span></span></button><button class="close" aria-label="Close tab">' +
       icon('x') +
       '</button>'
     const [open, close] = tab.querySelectorAll('button')
+    // The user types this name, so it never becomes HTML.
+    open.lastElementChild!.textContent =
+      '· ' +
+      t.title +
+      (t.running ? ' …' : t.out?.Tx === 'T' ? ' · TX' : t.out?.Tx === 'E' ? ' · Failed' : '')
     // Drawing the tabs again would lose the second click of a double-click.
     open.onclick = () => (t === current ? editor.focus() : activate(t))
     open.ondblclick = () => renameTab(t)
