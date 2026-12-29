@@ -3,7 +3,7 @@ import type { SQLDialect } from '@codemirror/lang-sql'
 import type { Extension } from '@codemirror/state'
 import type { engine, profiles } from './api'
 import { ClickHouse, keyword } from './clickhouse.ts'
-import { quote, relations } from './complete.ts'
+import { quote, relations, name as sqlName } from './complete.ts'
 import type { Source } from './complete.ts'
 import * as mongo from './mongodb.ts'
 import { scanClickHouse, scanSQL, split } from './scope.ts'
@@ -32,6 +32,8 @@ export interface Engine {
   starter: string
   /** What the Activity dialog lists. Without it, the button is disabled. */
   activity?: string
+  /** What to know about the lists in Database info. */
+  info: string
   /** Finds the statements in the text of a tab. */
   scan: Scan
   /** Divides a run into the parts that the backend expects. */
@@ -45,7 +47,14 @@ export interface Engine {
   alters: RegExp
   /** Labelled drafts for Generate. */
   drafts(o: engine.Relation, d: engine.Details): Map<string, string>
+  /** Writes rows of a result as INSERT. The query that returned them can name the table. */
+  insert?(columns: engine.Column[], rows: engine.Result['Rows'], query: string): string
 }
+
+export const isNumeric = (type: string) =>
+  /^((nullable|lowcardinality)\()*((big|small|tiny|u)?int(eger|\d+)?|numeric|decimal\d*|real|double|b?float\d*|oid)\b/i.test(
+    type,
+  )
 
 const postgres: Engine = {
   name: 'PostgreSQL',
@@ -58,6 +67,7 @@ const postgres: Engine = {
   starter: 'SELECT current_database(), current_user;',
   activity:
     'Current client sessions visible to your role. Rilo uses a separate session for metadata.',
+  info: 'Extensions belong to this database, roles to the whole server. Built-in pg_ roles show only as memberships.',
   scan: scanSQL,
   // In read-only mode, each statement gets its own transaction.
   statements: (text, guard) => (guard ? split(text) : [text]),
@@ -72,6 +82,7 @@ const sqlite: Engine = {
   defaults: { Database: '' },
   starter: 'SELECT sqlite_version();',
   activity: undefined,
+  info: 'SQLite has no users, roles or extensions to list.',
   // The backend separates them itself.
   statements: (text) => [text],
   ...language(SQLite),
@@ -88,6 +99,7 @@ const clickhouse: Engine = {
   generate: 'Generate SQL',
   starter: 'SELECT version(), currentUser(), currentDatabase();',
   activity: 'Queries running on this server.',
+  info: 'As the connected server knows them. Your user may not see every user, role and grant.',
   scan: scanClickHouse,
   // The server accepts only one at a time.
   statements: (text) => split(text, scanClickHouse),
@@ -105,6 +117,7 @@ const mongodb: Engine = {
   generate: 'Generate command',
   starter: '{ dbStats: 1 }',
   activity: 'Operations running on this server. Without the privilege inprog, only your own.',
+  info: 'Users of every database, and roles created in this database or in admin. Both need extra privileges.',
   scan: mongo.scanMongoDB,
   statements: (text) => split(text, mongo.scanMongoDB),
   editor: (source) => [mongo.language, mongo.language.data.of({ autocomplete: source })],
@@ -127,8 +140,23 @@ export const engines: Record<string, Engine> = {
 
 export const engineOf = (p?: profiles.Profile) => engines[p?.Engine ?? ''] ?? postgres
 
+// Only this query is sure to return the columns of one table. A set operation can add rows of another.
+// ponytail: such a word in a text or comment also gives table_name, which the user can replace.
+const name = `(?:${sqlName.source})`
+const wholeTable = RegExp(
+  `^\\s*select\\s+\\*\\s+from\\s+(${name}(?:\\.${name})*)\\s*(?:;|$|\\b(?:where|order|limit)\\b(?![^]*\\b(?:union|intersect|except)\\b))`,
+  'iu',
+)
+
 function language(dialect: SQLDialect) {
   const clickhouse = dialect === ClickHouse
+  function literal(value: string | null, type: string) {
+    if (value === null) return 'NULL'
+    if (isNumeric(type) && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value)) return value
+    // ponytail: a text of this form in a BLOB column becomes a BLOB. The backend would have to send the type of each value.
+    if (dialect === SQLite && /^(blob)?$/.test(type) && /^X'[\dA-F]*'$/.test(value)) return value
+    return quote(value, clickhouse, "'")
+  }
   const qualified = (o: engine.Relation) =>
     quote(o.Schema, clickhouse) + '.' + quote(o.Name, clickhouse)
   const preview = (o: engine.Relation) => 'SELECT * FROM ' + qualified(o) + ' LIMIT 50;'
@@ -141,6 +169,12 @@ function language(dialect: SQLDialect) {
     qualified,
     preview,
     alters: /\b(create|alter|drop|rename|attach|detach)\b/i,
+    insert: (columns: engine.Column[], rows: engine.Result['Rows'], query: string) =>
+      `INSERT INTO ${wholeTable.exec(query)?.[1] ?? 'table_name'} (${columns.map((c) => quote(c.Name, clickhouse)).join(', ')}) VALUES\n` +
+      rows!
+        .map((row) => '  (' + row!.map((v, i) => literal(v, columns[i].Type)).join(', ') + ')')
+        .join(',\n') +
+      ';',
     drafts(o: engine.Relation, d: engine.Details) {
       const name = qualified(o)
       const queries = new Map([['SELECT', preview(o)]])

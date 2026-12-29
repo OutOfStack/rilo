@@ -195,7 +195,7 @@ header {
 #split:hover {
   background: #506eac45;
 }
-#actions,
+.menu,
 #tabList {
   position: fixed;
   inset: auto;
@@ -215,28 +215,34 @@ header {
   overflow: auto;
 }
 #tabList button {
-  display: block;
   width: 100%;
-  overflow: hidden;
-  text-align: left;
-  text-overflow: ellipsis;
+  justify-content: flex-start;
 }
-#actions button {
+.menu button {
   display: flex;
   width: 100%;
   justify-content: flex-start;
 }
-#actions h3 {
+.menu h3 {
   font-size: 12px;
   color: var(--sub);
   padding: 5px 10px;
   border-bottom: 1px solid var(--line);
   font-weight: 500;
 }
-:is(#actions, #tabList) button:is(:hover, :focus-visible) {
+:is(.menu, #tabList) button:is(:hover, :focus-visible) {
   background: var(--selected);
 }
-#actions button:disabled {
+.menu .danger:enabled {
+  color: var(--danger);
+}
+.menu .note {
+  margin: 0;
+  padding: 5px 10px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.menu button:disabled {
   color: light-dark(#7d8799, #8b96ab);
   cursor: default;
 }
@@ -323,6 +329,8 @@ aside {
   color: white;
 }
 #databases .name {
+  flex: 1;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -332,8 +340,15 @@ aside {
   font-weight: 600;
   box-shadow: inset 2px 0 var(--focus);
 }
-#databases .tag {
-  margin-left: auto;
+#databases [data-drop='before'] {
+  box-shadow: inset 0 2px var(--focus);
+}
+#databases [data-drop='after'] {
+  box-shadow: inset 0 -2px var(--focus);
+}
+#databases .lock {
+  display: inline-flex;
+  flex: none;
 }
 #addProfile {
   padding: 4px 6px;
@@ -391,6 +406,14 @@ kbd {
 }
 #tree .schema svg {
   width: 15px;
+}
+/* Functions, sequences and types inside a schema. */
+#tree .kind {
+  padding-left: 22px;
+  font-weight: 500;
+}
+#tree .nested .object {
+  padding-left: 42px;
 }
 #tree .object svg {
   color: light-dark(#67748e, #8d99ae);
@@ -865,8 +888,22 @@ dialog::backdrop {
   text-overflow: ellipsis;
 }
 #tabs .tab button:first-child {
-  max-width: 250px;
-  display: block;
+  max-width: 300px;
+}
+:is(#tabs, #tabList) button {
+  gap: 5px;
+}
+:is(#tabs, #tabList) span:not(.badge, .tag) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.host {
+  max-width: 110px;
+}
+/* The database and host get shorter first, because the query tells tabs apart. */
+:is(#tabs, #tabList) span:last-child {
+  flex: none;
+  max-width: 150px;
 }
 #status {
   white-space: nowrap;
@@ -890,6 +927,24 @@ button svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+}
+#grid {
+  /* Keep a focused cell clear of the header. */
+  scroll-padding-top: 30px;
+}
+#grid td:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+#grid :is(td, th):first-child {
+  cursor: pointer;
+  user-select: none;
+}
+#grid tr[aria-selected='true'] td {
+  background: var(--selected);
+}
+#body pre.value {
+  max-height: 62vh;
 }
 #grid td.document {
   max-width: none;
@@ -922,6 +977,25 @@ button svg {
 #body .list .row {
   min-width: 0;
 }
+#closedList {
+  min-height: 120px;
+}
+#closedList .list button:first-child {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 10px;
+}
+#closedList .list button:first-child > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#closedList small {
+  margin: 0;
+}
 #body .list .row button:first-child {
   flex: 1;
 }
@@ -934,6 +1008,16 @@ button svg {
 #body .wideTable {
   overflow: auto;
   max-height: 62vh;
+}
+/* The parts of Database info. A long list of rights wraps instead of widening every table. */
+#body section {
+  min-width: 0;
+}
+#body section td {
+  white-space: normal;
+}
+#body section th span {
+  display: none;
 }
 dialog:has(.wideTable) {
   width: min(920px, 94vw);

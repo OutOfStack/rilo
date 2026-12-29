@@ -14,6 +14,10 @@ const items = [
   { Schema: 'billing', Name: 'items', Kind: 'm', Columns: ['amount'] },
   { Schema: 'billing', Name: 'customers', Kind: 'r', Columns: ['email'] },
   { Schema: 'Empty', Name: '', Kind: '', Columns: null },
+  // These are listed, but a query cannot select from them.
+  { Schema: 'public', Name: 'add(a integer)', Kind: 'function', Columns: [] },
+  { Schema: 'public', Name: 'items_id_seq', Kind: 'sequence', Columns: [] },
+  { Schema: 'public', Name: 'mood', Kind: 'type', Columns: [] },
 ]
 /** What each suggestion at the | would insert, or null without suggestions. */
 function inserts(text: string, dialect: SQLDialect = PostgreSQL, list = items) {

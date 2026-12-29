@@ -15,6 +15,8 @@ type Conn interface {
 	Details(ctx context.Context, obj Relation) (Details, error)
 	// Activity lists the client sessions of the connected server, or its running queries.
 	Activity(ctx context.Context) Outcome
+	// Overview describes the database and its server, such as users, roles and extensions.
+	Overview(ctx context.Context) []Section
 	// Append inserts text rows and returns their number. Table and columns are quoted.
 	// It uses one transaction, except in ClickHouse.
 	Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (int, error)
@@ -35,11 +37,19 @@ type Info struct {
 
 // Relation identifies a catalog object. Kind is r (table), p (partitioned table), v (view),
 // m (materialized view), f (foreign table) or c (MongoDB collection). It is empty for a schema without objects.
+// The Kind constants mark objects without rows. The name of a function includes its arguments.
 type Relation struct {
 	Schema, Name, Kind string
 	// Columns holds plain names for suggestions in the editor.
 	Columns []string
 }
+
+// Kinds of objects that have only a definition, which Details returns as DDL.
+const (
+	KindFunction = "function"
+	KindSequence = "sequence"
+	KindType     = "type"
+)
 
 // Details separates shareable field types from defaults, constraints and index definitions.
 type Details struct {
@@ -48,6 +58,7 @@ type Details struct {
 	Columns     []string
 	Constraints []string
 	Indexes     []string
+	Triggers    []string // Nil if the engine has none.
 	DDL         string
 }
 
@@ -81,6 +92,29 @@ func (o *Outcome) Add(r Result) {
 	} else {
 		o.Error = "Only the first 100 statement results are shown."
 	}
+}
+
+// Section is one table of an overview, or the reason it could not be read.
+type Section struct {
+	Name   string
+	Result Result
+	Error  string
+}
+
+// Query fills one section.
+type Query struct{ Name, SQL string }
+
+// Sections runs each query by itself, so one that the user may not run leaves the others intact.
+func Sections(queries []Query, run func(sql string) Outcome) []Section {
+	list := make([]Section, len(queries))
+	for i, q := range queries {
+		out := run(q.SQL)
+		list[i] = Section{Name: q.Name, Error: out.Error}
+		if out.Error == "" && len(out.Results) > 0 {
+			list[i].Result = out.Results[0]
+		}
+	}
+	return list
 }
 
 const (

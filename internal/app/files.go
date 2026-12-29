@@ -48,6 +48,24 @@ func (a *App) Copy(text string) error {
 	return nil
 }
 
+// CopyRows puts rows on the system clipboard in the format of an export.
+func (a *App) CopyRows(rows engine.Result, format string) error {
+	var text strings.Builder
+	if err := exportRows(&text, rows, format); err != nil {
+		return err
+	}
+	return a.Copy(text.String())
+}
+
+// Indent spreads JSON over several lines and keeps its numbers exact. Other text returns unchanged.
+func (a *App) Indent(text string) string {
+	value := jsontext.Value(text)
+	if kind := value.Kind(); kind != '{' && kind != '[' || value.Indent(jsontext.WithIndent("  ")) != nil {
+		return text
+	}
+	return string(value)
+}
+
 // ShowGuide reveals the bundled usage guide in the system file manager.
 func (a *App) ShowGuide() error {
 	return revealBundled("skills", "rilo", "SKILL.md")

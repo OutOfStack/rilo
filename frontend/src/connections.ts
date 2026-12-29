@@ -1,7 +1,7 @@
 import * as api from './api'
 import { Events } from '@wailsio/runtime'
 import type { profiles, app } from './api'
-import { $, btn, input, icon, escape as h, modal, reason, show } from './ui'
+import { $, btn, input, icon, escape as h, modal, openMenu, reason, show } from './ui'
 import { engineOf, engines } from './engines'
 
 // The name of a file is the last part of its path.
@@ -10,11 +10,14 @@ export const databaseOf = (p: profiles.Profile) =>
 export const shortName = (p: profiles.Profile) =>
   p.Alias || databaseOf(p) + (engineOf(p).file ? '' : ' @ ' + p.Host)
 const nameOf = (p: profiles.Profile) =>
-  p.Alias || (p.Environment ? p.Environment + ' · ' : '') + shortName(p)
+  p.Alias || (p.Environment ? p.Environment + ' · ' : '') + (p.Guard ? 'R/O · ' : '') + shortName(p)
 export const targetOf = (p: profiles.Profile) =>
   engineOf(p).file
     ? p.Database
     : `${p.Username && p.Username + ' @ '}${p.Host}:${p.Port} / ${p.Database}`
+
+export const environmentTag = ({ Environment: name }: profiles.Profile) =>
+  name && `<span class="tag ${h(name.toLowerCase())}">${h(name.toUpperCase())}</span>`
 
 const passwordField = (p: profiles.Profile) =>
   `<label>Password<input type="password" id="password" autocomplete="off" placeholder="${p.Remember ? 'Saved in OS vault' : ''}"></label>`
@@ -24,6 +27,7 @@ export function connections(
   changed: (id: string, retargeted?: boolean) => void,
 ) {
   let selected = ''
+  let dragged = ''
   const live = new Map<string, app.Connection>()
   const databases = $('databases')
   let list: profiles.Profile[] = []
@@ -46,7 +50,7 @@ export function connections(
       databases.querySelector('button')!.onclick = addProfile
       return
     }
-    for (const p of list) {
+    for (const [i, p] of list.entries()) {
       const row = document.createElement('button')
       row.title = nameOf(p) + ' · ' + targetOf(p)
       row.setAttribute('aria-current', String(p.ID === selected))
@@ -57,20 +61,75 @@ export function connections(
         '<span class="name">' +
         h(shortName(p)) +
         '</span>' +
-        (p.Environment
-          ? '<span class="tag ' +
-            h(p.Environment.toLowerCase()) +
-            '">' +
-            h(p.Environment.toUpperCase()) +
-            '</span>'
-          : '')
+        (p.Guard
+          ? `<span class="lock" role="img" aria-label="Read-only" title="Read-only">${icon('lock')}</span>`
+          : '') +
+        environmentTag(p)
       row.onclick = () => {
         if (live.has(p.ID) && p.ID !== selected) focus(p.ID)
         else openProfile(p)
       }
+      row.oncontextmenu = (e) => {
+        $('dbName').textContent = nameOf(p)
+        $('dbHint').hidden = !live.has(p.ID)
+        btn('dbEdit').disabled = btn('dbDelete').disabled = live.has(p.ID)
+        $('dbEdit').onclick = () => edit(p, true)
+        $('dbCopy').onclick = () => duplicate(p)
+        $('dbDelete').onclick = () => remove(p, () => modal.close())
+        openMenu($('dbMenu'), e)
+      }
+      row.draggable = true
+      row.ondragstart = () => (dragged = p.ID)
+      row.ondragend = () => (dragged = '')
+      row.ondragleave = () => delete row.dataset.drop
+      row.ondragover = (e) => {
+        if (!dragged) return
+        e.preventDefault()
+        const { top, height } = row.getBoundingClientRect()
+        row.dataset.drop = e.clientY < top + height / 2 ? 'before' : 'after'
+      }
+      row.ondrop = (e) => {
+        if (!dragged) return
+        e.preventDefault()
+        const to = row.dataset.drop === 'after' ? i + 1 : i
+        const from = list.findIndex((p) => p.ID === dragged)
+        delete row.dataset.drop
+        // Taking the row out moves everything below it up.
+        void move(dragged, from < to ? to - 1 : to)
+      }
+      row.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')
+      row.onkeydown = (e) => {
+        if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+        e.preventDefault()
+        void move(p.ID, e.key === 'ArrowUp' ? i - 1 : i + 1)
+      }
       databases.append(row)
     }
     databases.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  }
+  async function move(id: string, to: number) {
+    if (to < 0 || to >= list.length || list[to].ID === id) return
+    await api.MoveProfile(id, to)
+    await refresh()
+    databases.querySelectorAll('button')[to]?.focus()
+  }
+  async function duplicate(p: profiles.Profile) {
+    const { ID } = await api.NewProfile()
+    // A saved alias would keep the read-only mark after the mode is turned off.
+    const Alias = nameOf({ ...p, Guard: false }) + ' copy'
+    edit({ ...p, ID, Alias, Remember: false }, false)
+  }
+  function remove(p: profiles.Profile, done: () => unknown) {
+    show(
+      'Delete ' + nameOf(p) + '?',
+      '<p>The profile and saved password will be deleted. SQL drafts and advanced settings will remain on disk.</p><button class="outline danger push" id="delete">Delete connection</button>',
+    )
+    $('delete').onclick = async () => {
+      await api.DeleteProfile(p.ID)
+      await refresh()
+      changed(p.ID)
+      await done()
+    }
   }
   async function addProfile() {
     edit(await api.NewProfile(), false)
@@ -130,22 +189,13 @@ export function connections(
     if (!list.length) return addProfile()
     show(
       'Connections',
-      `<div class="list">${list.map((p) => `<div class="row"><button>${badge(p)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [databaseOf(p), p.Environment].filter(Boolean).join(' · ') : engineOf(p).file ? p.Database : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
+      `<div class="list">${list.map((p) => `<div class="row"><button>${badge(p)}<b>${h(nameOf(p))}</b><small>${h(p.Alias ? [databaseOf(p), p.Environment, p.Guard && 'R/O'].filter(Boolean).join(' · ') : engineOf(p).file ? p.Database : p.Username)}</small></button><button>Duplicate</button></div>`).join('')}</div>
  <button id="new" class="primary push">${icon('plus')}New connection</button>`,
     )
     document.querySelectorAll<HTMLElement>('.list .row').forEach((row, i) => {
       const [open, copy] = row.querySelectorAll('button')
       open.onclick = () => (live.has(list[i].ID) ? openProfile(list[i]) : edit(list[i], true))
-      copy.onclick = async () =>
-        edit(
-          {
-            ...list[i],
-            ID: (await api.NewProfile()).ID,
-            Remember: false,
-            Alias: nameOf(list[i]) + ' copy',
-          },
-          false,
-        )
+      copy.onclick = () => duplicate(list[i])
     })
     $('new').onclick = addProfile
   }
@@ -247,19 +297,7 @@ export function connections(
         rules()
       }
     $('advanced').onclick = () => api.EditAdvanced(p.ID, p.Engine)
-    if (saved)
-      $('remove').onclick = () => {
-        show(
-          'Delete ' + nameOf(p) + '?',
-          '<p>The profile and saved password will be deleted. SQL drafts and advanced settings will remain on disk.</p><button class="outline danger push" id="delete">Delete connection</button>',
-        )
-        $('delete').onclick = async () => {
-          await api.DeleteProfile(p.ID)
-          await refresh()
-          changed(p.ID)
-          await picker()
-        }
-      }
+    if (saved) $('remove').onclick = () => remove(p, picker)
     onSubmit(async (action, pass) => {
       const profile = values()
       if (action === 'test') {
@@ -327,6 +365,7 @@ export function connections(
     picker,
     profile,
     live,
+    badge,
     select(id: string) {
       selected = id
       draw()

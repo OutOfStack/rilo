@@ -72,11 +72,15 @@ func TestOptionalProfileLabels(t *testing.T) {
 	}
 	other := p
 	other.ID = profiles.New().ID
-	other.Alias = "POSTGRES @ 127.0.0.1"
+	other.Alias = "r/o · POSTGRES @ 127.0.0.1"
 	if s.Save(other, "") == nil {
 		t.Fatal("custom alias conflicts with the generated name")
 	}
-	other.Alias, other.Environment = "", "Local"
+	other.Alias, other.Guard = "", false
+	if err := s.Save(other, ""); err != nil {
+		t.Fatalf("writable profile of the same database: %v", err)
+	}
+	other.Guard, other.Environment = true, "Local"
 	if err := s.Save(other, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +202,42 @@ func Test_MongoDB(t *testing.T) {
 	p.Engine = profiles.ClickHouse
 	if p.Validate() == nil {
 		t.Fatal("ClickHouse needs a username")
+	}
+}
+
+func Test_Move(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	ids := map[string]string{}
+	for _, name := range []string{"a", "b", "c"} {
+		p := profile()
+		p.Alias, ids[name] = name, p.ID
+		if err := s.Save(p, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
+		name string
+		to   int
+		want string
+	}{{"a", 2, "bca"}, {"a", 0, "abc"}, {"b", 1, "abc"}, {"b", 9, "acb"}, {"c", -1, "cab"}} {
+		if err := s.Move(ids[step.name], step.to); err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names strings.Builder
+		for _, p := range list {
+			names.WriteString(p.Alias)
+		}
+		if got := names.String(); got != step.want {
+			t.Fatalf("move %s to %d: got %s, want %s", step.name, step.to, got, step.want)
+		}
+	}
+	if s.Move(profiles.New().ID, 0) == nil {
+		t.Fatal("moved an unknown profile")
 	}
 }
 

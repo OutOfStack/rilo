@@ -4,20 +4,25 @@ import { tags } from '@lezer/highlight'
 import { EditorState, Facet, Prec } from '@codemirror/state'
 import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
 import * as api from './api'
-import type { engine } from './api'
-import { $, btn, input, icon, escape as h, modal, reason, show, showResults } from './ui'
+import type { app, engine } from './api'
+import { $, btn, input, icon, escape as h, modal, openMenu } from './ui'
+import { reason, show, showResults } from './ui'
 import { scanSQL, scope } from './scope'
 import type { Scan } from './scope'
-import { changed, discard, settings } from './drafts'
-import { connections, databaseOf, shortName, targetOf } from './connections'
+import { changed, close, settings } from './drafts'
+import { closedTabs } from './closed'
+import { connections, databaseOf, environmentTag, shortName, targetOf } from './connections'
 import { catalog, reload, suggest } from './catalog'
 import { engineOf } from './engines'
-import { table } from './results'
+import { browse, table } from './results'
 
 interface Tab {
   id: string
   profileID: string
   title: string
+  named: boolean
+  /** Text that Rilo wrote. Closing the tab keeps only other text. */
+  given: string
   state: EditorState
   running?: string
   out?: engine.Outcome
@@ -104,11 +109,14 @@ function createTab(
       profileID ? placeholder(`Write ${engine.text} here…`) : EditorState.readOnly.of(true),
     ],
   })
-  return { id, profileID, title: title || (profileID ? 'Query ' + ++serial : ''), state, index: 0 }
+  const named = !!title
+  title ||= profileID ? 'Query ' + ++serial : ''
+  return { id, profileID, title, named, given: engine.starter, state, index: 0 }
 }
 function newTab(doc = '', title = '', run = false, profileID = current.profileID) {
   if (!profileID) return
   const tab = createTab(profileID, doc, title)
+  tab.given = doc
   tabs.push(tab)
   changed(tab)
   activate(tab)
@@ -125,29 +133,81 @@ function activate(tab: Tab) {
 }
 async function closeTab(t: Tab, confirmed = false) {
   if (t.running) return
-  if (!confirmed && (t.state.doc.length || t.out?.Tx === 'T' || t.out?.Tx === 'E')) {
+  if (!confirmed && (t.out?.Tx === 'T' || t.out?.Tx === 'E')) {
     show(
       'Close ' + t.title + '?',
-      '<p>Closing deletes this tab’s autosaved SQL file and results. Any open transaction in this tab will roll back.</p><button class="push danger outline" id="discard">Discard and close</button>',
+      '<p>The open transaction in this tab will roll back.</p><button class="push danger outline" id="rollbackClose">Roll back and close</button>',
     )
-    $('discard').onclick = () => closeTab(t, true)
+    $('rollbackClose').onclick = () => closeTab(t, true)
     return
   }
-  const connection = db.live.get(t.profileID)
-  if (connection) {
-    await api.CloseTab(connection.Token, t.id, confirmed)
-    // The transaction is gone even if deleting the draft fails below.
-    t.out = undefined
-    renderTabs()
-    if (t === current) renderResults()
-  }
-  await discard(t)
-  if (recent.get(t.profileID) === t) recent.delete(t.profileID)
   modal.close()
-  tabs = tabs.filter((tab) => tab !== t)
+  // Hide the tab first, so that nobody edits or runs it while its file moves.
+  const at = tabs.indexOf(t)
+  tabs.splice(at, 1)
+  if (recent.get(t.profileID) === t) recent.delete(t.profileID)
   if (!tabs.length) activate(createTab('', ''))
   else if (t === current) activate(tabs[tabs.length - 1])
   else renderTabs()
+  try {
+    const connection = db.live.get(t.profileID)
+    if (connection) {
+      await api.CloseTab(connection.Token, t.id, confirmed)
+      // The transaction is gone even if moving the draft fails below.
+      t.out = undefined
+    }
+    const sql = t.state.doc.toString()
+    // ponytail: SQL that Rilo wrote counts as the user's after a restart. Keeping too much is safe.
+    await close(t, !!sql.trim() && sql !== t.given)
+  } catch (err) {
+    tabs.splice(at, 0, t)
+    activate(t)
+    throw err
+  }
+}
+async function reopen(d: app.Draft) {
+  await api.ReopenDraft(d.ID, d.ProfileID)
+  modal.close()
+  const previous = current
+  const tab = createTab(d.ProfileID, d.SQL, d.Title, d.ID)
+  tab.given = ''
+  tabs.push(tab)
+  activate(tab)
+  // Replace a tab that nobody has used yet.
+  if (
+    previous.profileID === d.ProfileID &&
+    !previous.out &&
+    previous.state.doc.toString() === previous.given
+  )
+    await closeTab(previous)
+}
+const showClosed = (closed: app.SavedDrafts) =>
+  closedTabs(closed, {
+    profileID: current.profileID,
+    nameOf: (id) => {
+      const p = db.profile(id)
+      return p ? shortName(p) : 'Deleted connection'
+    },
+    reopen,
+  })
+$('closedTabs').onclick = async () => showClosed(await api.ClosedDrafts())
+function renameTab(t: Tab) {
+  show(
+    'Rename tab',
+    '<form><label>Name<input id="tabName" maxlength="60" required autocomplete="off" /></label><button type="submit" class="primary push">Rename</button></form>',
+  )
+  const name = input('tabName')
+  name.value = t.title
+  name.select()
+  document.querySelector('form')!.onsubmit = (e) => {
+    e.preventDefault()
+    if (!name.value.trim()) return
+    t.title = name.value.trim()
+    t.named = true
+    changed(t)
+    modal.close()
+    renderTabs()
+  }
 }
 function renderTabs() {
   $('tabs').replaceChildren()
@@ -157,21 +217,31 @@ function renderTabs() {
     tab.className = 'row tab' + (current === t ? ' active' : '')
     const p = db.profile(t.profileID)
     const label = p ? p.Alias || databaseOf(p) : 'Deleted profile'
+    const place = p && (environmentTag(p) || (p.Host && `<span class="host">· ${h(p.Host)}</span>`))
     tab.classList.toggle('offline', !db.live.has(t.profileID))
-    tab.title = p ? targetOf(p) : label
+    tab.title = t.title + '\n' + (p ? targetOf(p) : label)
     tab.innerHTML =
       '<button>' +
-      icon('code') +
-      ' ' +
-      h(label) +
-      ' · ' +
+      (p ? db.badge(p) : icon('code')) +
+      ` <span>${h(label)}</span> ` +
+      (place ? place + ' ' : '') +
+      '<span>· ' +
       h(t.title) +
       (t.running ? ' …' : t.out?.Tx === 'T' ? ' · TX' : t.out?.Tx === 'E' ? ' · Failed' : '') +
-      '</button><button class="close" aria-label="Close tab">' +
+      '</span></button><button class="close" aria-label="Close tab">' +
       icon('x') +
       '</button>'
     const [open, close] = tab.querySelectorAll('button')
-    open.onclick = () => activate(t)
+    // Drawing the tabs again would lose the second click of a double-click.
+    open.onclick = () => (t === current ? editor.focus() : activate(t))
+    open.ondblclick = () => renameTab(t)
+    tab.oncontextmenu = (e) => {
+      $('tabMenuName').textContent = t.title
+      btn('tabClose').disabled = !!t.running
+      $('tabRename').onclick = () => renameTab(t)
+      $('tabClose').onclick = () => closeTab(t)
+      openMenu($('tabMenu'), e)
+    }
     close.disabled = !!t.running
     close.onclick = () => closeTab(t)
     $('tabs').append(tab)
@@ -222,7 +292,7 @@ $('tabList').onbeforetoggle = (e) => {
     if (!el.hidden) return
     const t = tabs[i],
       item = document.createElement('button')
-    item.textContent = el.textContent
+    item.innerHTML = el.querySelector('button')!.innerHTML
     item.title = el.title
     item.onclick = () => {
       menu.hidePopover()
@@ -305,6 +375,11 @@ function renderResults() {
             '</div>')
   grid.scrollTop = grid.scrollLeft = 0
 }
+browse(() => ({
+  result: current.out!.Results![current.index],
+  query: (current.out!.Results!.length === 1 && current.source?.sql) || '',
+  engine: engineOf(db.profile(current.profileID)),
+}))
 const limit = input('limit')
 limit.onchange = () => {
   const rows = limit.value ? Math.trunc(limit.valueAsNumber) : 500
@@ -418,6 +493,25 @@ async function activity(button: HTMLButtonElement) {
   if (button.id === 'reload') reload.focus()
 }
 $('activity').onclick = () => activity(btn('activity'))
+$('databaseInfo').onclick = async () => {
+  const requested = token
+  const sections = (await api.DatabaseInfo(requested))!
+  if (token !== requested) return
+  show(
+    'Database info · ' + $('database').textContent,
+    sections
+      .map(({ Name, Result, Error }) => {
+        const content = Error
+          ? `<p class="note">${h(Error)}</p>`
+          : Result.Rows?.length
+            ? `<div class="wideTable">${table(Result)}</div>`
+            : '<p class="note">None</p>'
+        const note = Result.Truncated ? ` · first ${Result.Rows!.length}` : ''
+        return `<section><h3>${h(Name)}${note}</h3>${content}</section>`
+      })
+      .join('') + `<p class="note">${engineOf(db.profile(current.profileID)).info}</p>`,
+  )
+}
 $('guide').onclick = () => api.ShowGuide()
 $('about').onclick = async () => {
   const version = await api.Version()
@@ -460,7 +554,16 @@ window.addEventListener(
 function focusProfile(id: string) {
   const tab = recent.get(id) || tabs.find((t) => t.profileID === id)
   if (tab) activate(tab)
-  else newTab(engineOf(db.profile(id)).starter, '', false, id)
+  else {
+    newTab(engineOf(db.profile(id)).starter, '', false, id)
+    void offerClosed(id)
+  }
+}
+/** Lists the closed tabs of a database that was opened without any tab. */
+async function offerClosed(id: string) {
+  const closed = await api.ClosedDrafts()
+  const own = closed.Drafts!.some((d) => d.ProfileID === id)
+  if (own && current.profileID === id && !modal.open) showClosed(closed)
 }
 
 function profileChanged(id: string, retargeted = false) {
@@ -501,6 +604,7 @@ function selectDatabase() {
   $('environment').textContent = p?.Environment.toUpperCase() || ''
   $('environment').className = 'tag ' + (p?.Environment.toLowerCase() || '')
   $('environment').hidden = !p?.Environment
+  btn('databaseInfo').disabled = !c
   btn('activity').disabled = !c || !engine.activity
   btn('reconnect').hidden = !p || !!c
   $('guard').innerHTML = !c ? '' : p?.Guard ? icon('lock') + 'Read-only' : 'Writes enabled'
@@ -519,7 +623,7 @@ async function restore() {
   activate(createTab('', ''))
   const [, saved] = await Promise.all([db.ready, api.Drafts()])
   for (const draft of saved.Drafts!) {
-    tabs.push(createTab(draft.ProfileID, draft.SQL, '', draft.ID))
+    tabs.push(createTab(draft.ProfileID, draft.SQL, draft.Title, draft.ID))
   }
   if (tabs.length) activate(tabs[0])
   if (saved.Unreadable!.length)

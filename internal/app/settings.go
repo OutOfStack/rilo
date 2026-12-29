@@ -73,6 +73,9 @@ func (a *App) SaveSettings(s Settings) error {
 		if e = os.Remove(probe.Name()); e != nil {
 			return e
 		}
+		if e = copyClosed(current.DraftFolder, chosen); e != nil {
+			return e
+		}
 	}
 	if err = os.MkdirAll(a.store.Dir, 0700); err != nil {
 		return err

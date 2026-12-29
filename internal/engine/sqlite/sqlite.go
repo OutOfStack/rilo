@@ -101,6 +101,13 @@ func (c *Conn) Activity(context.Context) engine.Outcome {
 	return engine.Outcome{Error: errNoActivity.Error()}
 }
 
+var overview = []engine.Query{{Name: "File", SQL: queryFile}}
+
+// Overview describes the file. SQLite has no users or roles.
+func (c *Conn) Overview(ctx context.Context) []engine.Section {
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, 1) })
+}
+
 // The file is opened read-only. This also keeps out statements that write elsewhere, such as VACUUM INTO.
 var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|explain|pragma)\b`)
 

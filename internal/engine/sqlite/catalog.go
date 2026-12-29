@@ -11,6 +11,10 @@ import (
 var errObjectMissing = errors.New("object no longer exists. Refresh the list")
 
 const (
+	queryFile = `SELECT format('%,d KB', page_count*page_size/1024) AS size,
+ format('%,d KB', freelist_count*page_size/1024) AS unused, encoding, journal_mode AS "journal mode",
+ user_version AS "user version"
+ FROM pragma_page_count, pragma_page_size, pragma_freelist_count, pragma_encoding, pragma_journal_mode, pragma_user_version`
 	queryRelations = `SELECT name, iif(type='view','v','r') FROM pragma_table_list
  WHERE schema='main' AND type IN ('table','view','virtual') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`
 	queryColumns   = "SELECT name FROM pragma_table_xinfo(?,'main') WHERE hidden<>1 ORDER BY cid"
@@ -27,7 +31,8 @@ const (
  coalesce(' ('||group_concat(format('"%w"',"to"),', ' ORDER BY seq)||')','')||
  iif(on_update='NO ACTION','',' ON UPDATE '||on_update)||iif(on_delete='NO ACTION','',' ON DELETE '||on_delete)
  FROM pragma_foreign_key_list(?1,'main') GROUP BY id`
-	queryObjectIndexes = "SELECT sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name"
+	queryObjectIndexes  = "SELECT sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name"
+	queryObjectTriggers = "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE ORDER BY name"
 )
 
 // Catalog lists the tables and views of the file with their columns.
@@ -54,7 +59,7 @@ func (c *Conn) Catalog(ctx context.Context) ([]engine.Relation, error) {
 // Details reads columns, keys and indexes, and the SQL that created the object.
 func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details, error) {
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
-	var d engine.Details
+	d := engine.Details{Triggers: []string{}}
 	ddl, err := c.query(queryObjectDDL, obj.Name)
 	if err != nil {
 		return d, err
@@ -81,6 +86,7 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 	}{
 		{&d.Constraints, queryObjectConstraints},
 		{&d.Indexes, queryObjectIndexes},
+		{&d.Triggers, queryObjectTriggers},
 	} {
 		rows, err := c.query(part.sql, obj.Name)
 		if err != nil {

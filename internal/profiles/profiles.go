@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,6 +120,7 @@ func validID(id string) bool {
 	return true
 }
 
+// name matches the name the interface shows. A blank alias follows the profile's settings.
 func (p Profile) name() string {
 	if alias := strings.TrimSpace(p.Alias); alias != "" {
 		return alias
@@ -126,6 +128,9 @@ func (p Profile) name() string {
 	name := p.Database + " @ " + p.Host
 	if engines[p.Engine].file {
 		name = filepath.Base(p.Database)
+	}
+	if p.Guard {
+		name = "R/O · " + name
 	}
 	if p.Environment != "" {
 		return p.Environment + " · " + name
@@ -488,6 +493,21 @@ func (s Store) updateSecret(id string, next *secret, list []Profile) error {
 		return err
 	}
 	return nil
+}
+
+// Move puts a profile at position to of the list.
+func (s Store) Move(id string, to int) error {
+	list, err := s.List()
+	if err != nil {
+		return err
+	}
+	from := slices.IndexFunc(list, func(p Profile) bool { return p.ID == id })
+	if from < 0 {
+		return errProfileNotFound
+	}
+	p := list[from]
+	list = slices.Delete(list, from, from+1)
+	return s.write(slices.Insert(list, min(max(to, 0), len(list)), p))
 }
 
 // Delete removes a profile and its stored password, retaining hand-edited TOML.
