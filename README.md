@@ -13,7 +13,7 @@ Rilo works with **PostgreSQL**, **ClickHouse** and **MongoDB** servers and **SQL
 
 Older servers may work but are not tested.
 
-[Usage guide](skills/rilo/SKILL.md) · [Build from source](CONTRIBUTING.md#build-and-run)
+[Usage guide](skills/rilo/SKILL.md) · [Build from source](CONTRIBUTING.md#build-and-run) · [Security](SECURITY.md)
 
 ![Rilo in its light and dark themes, split diagonally, with the tables and views of the public schema, a five-line inventory query, and its ten matching rows](docs/images/workspace.png)
 
