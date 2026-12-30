@@ -54,6 +54,10 @@ const (
 	ClickHouse = "clickhouse"
 	// MongoDB is the Engine of a profile for a MongoDB server. Its Username can be empty.
 	MongoDB = "mongodb"
+	// Cassandra is the Engine of a profile whose Database is a keyspace. Its Username can be empty.
+	Cassandra = "cassandra"
+	// ScyllaDB is the same as Cassandra under its own name.
+	ScyllaDB = "scylladb"
 )
 
 // Profile holds connection settings that can be stored outside the credential vault.
@@ -87,6 +91,9 @@ type Options struct {
 		ReplicaSet string `toml:"replica_set"`
 		SRV        bool   `toml:"srv"`
 	} `toml:"mongodb"`
+	Cassandra struct {
+		Consistency string `toml:"consistency"`
+	} `toml:"cassandra"`
 }
 
 // Target is a resolved connection, including secrets. Keep it in the Go backend.
@@ -266,6 +273,12 @@ auth_source = "admin"
 # srv = true
 `
 
+const cassandraTemplate = clickhouseTemplate + `
+[cassandra]
+# How many replicas must answer, for example ONE, LOCAL_QUORUM or ALL.
+consistency = "LOCAL_QUORUM"
+`
+
 // engines holds what a profile needs to know about each value of Engine.
 var engines = map[string]struct {
 	template  string // The advanced file, which also holds the defaults.
@@ -276,6 +289,8 @@ var engines = map[string]struct {
 	SQLite:     {template: sqliteTemplate, file: true},
 	ClickHouse: {template: clickhouseTemplate},
 	MongoDB:    {template: clickhouseTemplate + mongodbSection, anonymous: true},
+	Cassandra:  {template: cassandraTemplate, anonymous: true},
+	ScyllaDB:   {template: cassandraTemplate, anonymous: true},
 }
 
 // Advanced creates the engine's TOML template on first use and returns its path.

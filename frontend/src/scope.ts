@@ -21,6 +21,14 @@ const CLICKHOUSE_TOKEN = tokens(
   String.raw`['"\x60]`,
 )
 
+// Quotes are only ever doubled.
+const CQL_TOKEN = tokens(
+  String.raw`(?:--|//)[^\r\n]*`,
+  [`'[^']*'`, `"[^"]*"`],
+  String.raw`['"]`,
+)
+const CQL_BATCH = /^begin (unlogged |counter )?batch $/i
+
 function tokens(comment: string, quoted: string[], open: string) {
   const tag = String.raw`\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$`
   return new RegExp(
@@ -48,12 +56,15 @@ export type Scan = (text: string) => Iterable<Statement>
 export const scanSQL: Scan = (sql) => scan(sql, TOKEN)
 export const scanClickHouse: Scan = (sql) => scan(sql, CLICKHOUSE_TOKEN)
 
-function* scan(sql: string, pattern: RegExp): Generator<Statement> {
+export const scanCQL: Scan = (cql) => scan(cql, CQL_TOKEN, true)
+
+function* scan(sql: string, pattern: RegExp, cql = false): Generator<Statement> {
   let pos = 0
   let start = -1
   let end = -1
   let parens = 0
   let atomic = 0 // BEGIN ATOMIC ... END and SQLite trigger body nesting, including CASE ... END inside it
+  let batch = false // BEGIN BATCH ... APPLY BATCH
   let previous = ''
   let head = '' // The first tokens of the statement without comments.
   const unfinished = () => ({
@@ -73,7 +84,8 @@ function* scan(sql: string, pattern: RegExp): Generator<Statement> {
           yield unfinished()
           return
         }
-        level += mark[0] === '/*' ? 1 : -1
+        // Comments do not nest in CQL.
+        level += mark[0] === '*/' ? -1 : cql && level ? 0 : 1
       } while (level > 0)
       pos = COMMENT_MARK.lastIndex
       continue
@@ -93,7 +105,7 @@ function* scan(sql: string, pattern: RegExp): Generator<Statement> {
       return
     }
 
-    if (token === ';' && parens === 0 && atomic === 0) {
+    if (token === ';' && parens === 0 && atomic === 0 && !batch) {
       if (start >= 0) yield { from: start, to: end, end: pos, closed: true }
       start = -1
       previous = ''
@@ -114,11 +126,13 @@ function* scan(sql: string, pattern: RegExp): Generator<Statement> {
       else if (keyword === 'end') atomic--
     } else if (previous === 'begin' && keyword === 'atomic') atomic = 1
     else if (keyword === 'begin' && SQLITE_TRIGGER.test(head)) atomic = 1
+    if (cql && keyword === 'batch' && CQL_BATCH.test(head)) batch = true
+    else if (keyword === 'batch' && previous === 'apply') batch = false
     previous = keyword
   }
 
   if (start < 0) return
-  if (parens || atomic) yield unfinished()
+  if (parens || atomic || batch) yield unfinished()
   else yield { from: start, to: end, end: pos, closed: true }
 }
 

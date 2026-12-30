@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { scanClickHouse, scope, split } from '../src/scope.ts'
+import { scanCQL, scanClickHouse, scope, split } from '../src/scope.ts'
 
 test('selection wins, even across statements. Blank selection never runs nearby SQL', () => {
   const sql = 'select  1; select 2'
@@ -52,6 +52,23 @@ test('ClickHouse text, names and comments follow its own rules', () => {
   assert.equal(scope('select `a; select 2', 1, 1, scanClickHouse), null)
   for (const comment of ['// c', '# c', '#! c'])
     assert.deepEqual(scope('select 1;' + comment, 9, 9, scanClickHouse), { from: 0, to: 8 })
+})
+test('CQL batches stay whole, and its text and comments follow its own rules', () => {
+  for (const q of [
+    'BEGIN BATCH INSERT INTO t (a) VALUES (1); DELETE FROM t WHERE a = 2; APPLY BATCH',
+    'begin unlogged batch using timestamp 1 update t set batch = 1 where a = 1; apply batch',
+    'BEGIN /* ; */ COUNTER BATCH UPDATE t SET n = n + 1 WHERE a = 1; APPLY\nBATCH',
+    'SELECT batch, begin FROM t',
+    "SELECT 'it''s; \\' FROM t",
+    'SELECT "a"";b" FROM t',
+    "SELECT $$it's; $ fine$$ FROM t",
+    "SELECT a // it's;\n FROM t",
+    'SELECT a /* /* ; */ FROM t',
+  ]) {
+    assert.deepEqual(split(q + '; SELECT 3', scanCQL), [q, 'SELECT 3'], q)
+    assert.deepEqual(scope(q + '; SELECT 3', 1, 1, scanCQL), { from: 0, to: q.length })
+  }
+  assert.equal(scope('BEGIN BATCH DELETE FROM t WHERE a = 1; SELECT 1', 1, 1, scanCQL), null)
 })
 test('ambiguous and unfinished input', () => {
   for (const q of ["select '", 'select $$foo;', 'select /*', 'select (1', '   '])

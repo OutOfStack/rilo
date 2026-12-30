@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
+	github.com/apache/cassandra-gocql-driver/v2 v2.2.0
 	github.com/jackc/pgx/v5 v5.14.0
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/pelletier/go-toml/v2 v2.4.3
@@ -46,4 +47,5 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
+	gopkg.in/inf.v0 v0.9.1 // indirect
 )

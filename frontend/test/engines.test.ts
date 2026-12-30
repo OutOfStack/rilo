@@ -48,3 +48,43 @@ test('INSERT names the table only if the query returned whole rows of one', () =
   ])
     assert.equal(table(query), name, query.slice(0, 50))
 })
+
+test('CQL inserts one row at a time and names the whole key', () => {
+  for (const [type, value, written] of [
+    ['text', "it's", "'it''s'"],
+    ['timestamp', '2024-01-02 01:04:05.678+0000', "'2024-01-02 01:04:05.678+0000'"],
+    ['uuid', '123e4567-e89b-12d3-a456-426614174000', '123e4567-e89b-12d3-a456-426614174000'],
+    ['blob', '0x00ff', '0x00ff'],
+    ['set<text>', "{'a'}", "{'a'}"],
+    ['boolean', 'true', 'true'],
+  ]) {
+    const into = 'INSERT INTO ks.t ("a ""b""") VALUES\n  ('
+    assert.equal(
+      insert('cassandra', type, [value, null], 'SELECT * FROM ks.t WHERE id = 1 ALLOW FILTERING'),
+      into + written + ');\n' + into + 'NULL);',
+    )
+  }
+
+  const drafts = (Names: string[], Keys: string[], Kind = 'r', Fields: string[] = []) =>
+    engines.scylladb.drafts(
+      { Schema: 'ks', Name: 'T', Kind, Columns: [] },
+      { Names, Keys, DDL: '', Fields, Columns: [], Constraints: [], Indexes: [], Triggers: null },
+    )
+  assert.deepEqual(
+    [...drafts(['"a"', '"b"', '"c"', '"d"'], ['"a"', '"b"'])],
+    [
+      ['SELECT', 'SELECT * FROM "ks"."T" LIMIT 50;'],
+      ['INSERT', 'INSERT INTO "ks"."T" ("a", "b", "c", "d")\nVALUES (?, ?, ?, ?);'],
+      ['UPDATE', 'UPDATE "ks"."T"\nSET "c" = ?,\n    "d" = ?\nWHERE "a" = ? AND "b" = ?;'],
+      ['DELETE', 'DELETE FROM "ks"."T"\nWHERE "a" = ? AND "b" = ?;'],
+    ],
+  )
+  assert.deepEqual([...drafts(['"a"'], ['"a"']).keys()], ['SELECT', 'INSERT', 'DELETE'])
+  assert.deepEqual([...drafts(['"a"'], ['"a"'], 'm').keys()], ['SELECT'])
+  const counters = drafts(['"a"', '"n"'], ['"a"'], 'r', ['"a" int', '"n" counter'])
+  assert.deepEqual([...counters.keys()], ['SELECT', 'UPDATE', 'DELETE'])
+  const shared = drafts(['"a"', '"n"'], ['"a"'], 'r', ['"a" int', '"n" counter STATIC'])
+  assert.deepEqual([...shared.keys()], ['SELECT', 'UPDATE', 'DELETE'])
+  assert.equal(shared.get('UPDATE'), counters.get('UPDATE'))
+  assert.match(counters.get('UPDATE')!, /^UPDATE \S+\nSET "n" = "n" \+ \?\nWHERE "a" = \?;$/)
+})

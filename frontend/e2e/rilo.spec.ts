@@ -1176,6 +1176,193 @@ test.describe('MongoDB', () => {
   })
 })
 
+test.describe('Cassandra', () => {
+  test.skip(
+    !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_CASSANDRA_PORT,
+    'Needs a Cassandra server',
+  )
+
+  async function form(page: Page, server: Server) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('Cassandra')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(server.port))
+    await editor.getByLabel('Username').fill('cassandra')
+    await editor.locator('#password').fill(server.password)
+    await editor.getByLabel('Use TLS').uncheck()
+    return editor
+  }
+  async function open(page: Page, server: Server, readOnly = false) {
+    await form(page, server)
+    await save(page, 'Cassandra', readOnly)
+  }
+  /** Recreates the rilo_ui keyspace. */
+  async function seedCassandra(page: Page) {
+    await script(
+      page,
+      `DROP KEYSPACE IF EXISTS rilo_ui;
+CREATE KEYSPACE rilo_ui WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+USE rilo_ui;
+CREATE TABLE items (id int, "Day" date, name text, tags set<text>, PRIMARY KEY (id, "Day"));
+CREATE INDEX by_name ON items (name);
+BEGIN BATCH // It's one statement.
+  INSERT INTO items (id, "Day", name) VALUES (1, '2024-01-02', 'bolt');
+  INSERT INTO items (id, "Day", name, tags) VALUES (1, '2024-01-03', 'nut; it''s', {'a', 'b'});
+APPLY BATCH;
+CREATE MATERIALIZED VIEW names AS SELECT name, id, "Day" FROM items
+  WHERE name IS NOT NULL AND id IS NOT NULL AND "Day" IS NOT NULL PRIMARY KEY (name, id, "Day");`,
+    )
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveCount(7)
+    await page.locator('#tree .schema').filter({ hasText: 'rilo_ui' }).click()
+  }
+
+  test('CAS-01 needs no username in the form, tests and connects', async ({ page, cassandra }) => {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    for (const engine of ['ScyllaDB', 'Cassandra']) {
+      await editor.getByLabel('Engine').selectOption(engine)
+      await expect(editor.getByLabel('Port')).toHaveValue('9042')
+      await expect(editor.getByLabel('Keyspace')).toHaveValue('system')
+    }
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(cassandra.port))
+    await editor.getByLabel('Use TLS').uncheck()
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText('the server requires a username and password')
+    await editor.getByLabel('Username').fill('cassandra')
+    await editor.locator('#password').fill(cassandra.password)
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(
+      /^Connected · Cassandra \d+\.\S+ · system as cassandra · \d+ ms$/,
+    )
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^Cassandra \d+\.\S+ · .+ · Unencrypted$/)
+    await expect(page.locator('#databases').getByLabel('Cassandra, connected')).toBeVisible()
+    await run(page)
+    await expect(page.locator('#grid tbody tr')).toHaveCount(1)
+    await button(page, 'Activity').click()
+    await expect(dialog(page)).toContainText('Clients connected to this node.')
+    await expect(dialog(page)).toContainText('gocql')
+    await page.locator('#dismiss').click()
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('h3')).toHaveText([
+      'Keyspaces',
+      'Connected node',
+      'Other nodes',
+      'Roles',
+      'Permissions',
+    ])
+  })
+
+  test('CAS-02 a failed connection explains why', async ({ page, cassandra }) => {
+    const editor = await form(page, cassandra)
+    await editor.locator('#password').fill('wrong')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toHaveText('authentication failed')
+    await editor.locator('#password').fill(cassandra.password)
+    await editor.getByLabel('Keyspace').fill('missing')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toHaveText('keyspace does not exist')
+    await editor.getByLabel('Use TLS').check()
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toContainText('Check host, port and Use TLS')
+    await expect(page.locator('#status')).toHaveText('Disconnected')
+  })
+
+  test('CAS-03 browses, suggests, generates and imports', async ({ page, rilo, cassandra }) => {
+    await open(page, cassandra)
+    await seedCassandra(page)
+    await expect(page.locator('#tree .object')).toHaveText(['items', 'namesMV'])
+    await page.getByRole('button', { name: 'items, table' }).dblclick()
+    await expect(page.locator('#grid tbody tr')).toHaveCount(2)
+    expect(await rows(page)).toEqual([
+      ['1', '2024-01-02', 'bolt', 'NULL'],
+      ['1', '2024-01-03', "nut; it's", "{'a', 'b'}"],
+    ])
+    await choose(page, "nut; it's", 'Copy row as INSERT')
+    await expect
+      .poll(() => rilo.copied())
+      .toBe(
+        `INSERT INTO "rilo_ui"."items" ("id", "Day", "name", "tags") VALUES\n  (1, '2024-01-03', 'nut; it''s', {'a', 'b'});`,
+      )
+    await button(page, 'Actions for items').click()
+    await button(page, 'Details…').click()
+    for (const text of ['PRIMARY KEY ("id", "Day")', 'CREATE INDEX by_name'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Actions for items').click()
+    await button(page, 'Generate CQL…').click()
+    await button(dialog(page), 'DELETE').click()
+    await expect(page.locator('.cm-content')).toContainText('WHERE "id" = ? AND "Day" = ?;')
+    await run(page)
+    await expect(alert(page)).toHaveText('Replace every ? and :name with a value.')
+
+    const suggestions = page.locator('.cm-tooltip-autocomplete li')
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM rilo_ui.')
+    await expect(suggestions).toHaveText(['itemstable', 'namesmaterialized view'])
+    await page.keyboard.type('items WHERE Da')
+    await expect(suggestions.first()).toHaveText('Dayitems')
+    // The list ignores keys for a moment after it opens.
+    await expect(async () => {
+      await page.keyboard.press('Enter')
+      await expect(suggestions).toHaveCount(0, { timeout: 100 })
+    }).toPass()
+    await expect(page.locator('.cm-content')).toHaveText('SELECT * FROM rilo_ui.items WHERE "Day"')
+
+    const csv = join(rilo.dir, 'rows.csv')
+    writeFileSync(csv, 'id,Day,name,tags\n3,2024-01-02,,"[""x""]"\n1,2024-01-02,new,\n')
+    rilo.pick(csv)
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('2 rows appended')
+    expect(rilo.asked()).toContain('A row with an existing key replaces its values.')
+    await button(dialog(page), 'Close').click()
+    writeFileSync(csv, 'id,Day\n4,2024-01-02\nx,2024-01-02\n')
+    await button(page, 'Actions for items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('data row 2: 2200 · ')
+    await button(dialog(page), 'Close').click()
+    await run(page, 'SELECT name, tags FROM rilo_ui.items WHERE id IN (1, 3);')
+    expect((await rows(page)).sort()).toEqual([
+      ['', "{'x'}"],
+      ['new', 'NULL'],
+      ["nut; it's", "{'a', 'b'}"],
+    ])
+  })
+
+  test('CAS-04 read-only mode refuses every write', async ({ page, cassandra }) => {
+    await open(page, cassandra, true)
+    for (const cql of [
+      "CREATE KEYSPACE refused WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};",
+      'BEGIN BATCH DELETE FROM a.b WHERE id = 1; APPLY BATCH;',
+    ]) {
+      await run(page, cql)
+      await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    }
+    await run(page, 'DESCRIBE KEYSPACE system;')
+    await expect(alert(page)).toHaveCount(0)
+  })
+
+  test('CAS-05 keeps the keyspace of USE in the tab and reports errors', async ({
+    page,
+    cassandra,
+  }) => {
+    await open(page, cassandra)
+    await seedCassandra(page)
+    await script(page, 'SELECT id FROM items;\nSELECT nope FROM items;\nDELETE FROM items WHERE id = 1;')
+    await expect(alert(page)).toHaveText(/^Statement 2: 2200 · .+\. Earlier statements ran\.$/)
+    await expect(page.locator('#sets option')).toHaveText(['1 · SELECT 2'])
+    await run(page, 'USE missing;')
+    await expect(alert(page)).toHaveText('Keyspace does not exist.')
+    expect(await value(page, 'SELECT count(*) FROM items;')).toBe('2')
+    await expect(page.locator('#commit')).toBeHidden()
+  })
+})
+
 test.describe('Objects', () => {
   test.beforeEach(({ page, rilo }) => seed(page, rilo))
 

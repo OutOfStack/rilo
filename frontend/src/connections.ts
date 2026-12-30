@@ -219,7 +219,7 @@ export function connections(
  <button type="button" id="choose" class="outline">Choose file…</button></div>`
      : `<div class="formHost"><label>Host<input id="host" required value="${h(p.Host)}" placeholder="127.0.0.1"></label>
  <label>${engine.portLabel}<input type="number" id="port" min="1" max="65535" required value="${p.Port}"></label></div>
- <label>Database<input id="db" required value="${h(p.Database)}"></label>
+ <label>${engine.databaseLabel ?? 'Database'}<input id="db" required value="${h(p.Database)}"></label>
  <label>Username${engine.anonymous ? ' (if required)' : ''}<input id="user" ${engine.anonymous ? '' : 'required'} value="${h(p.Username)}"></label>
  ${passwordField(p)}
  <label class="row"><input type="checkbox" id="remember" ${checked(p.Remember)}>Remember password in OS vault</label>`

@@ -205,6 +205,25 @@ func Test_MongoDB(t *testing.T) {
 	}
 }
 
+func Test_Cassandra(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	for _, engine := range []string{profiles.Cassandra, profiles.ScyllaDB} {
+		p := profile()
+		p.Engine, p.Username = engine, ""
+		if err := p.Validate(); err != nil {
+			t.Fatal("a server without access control needs no username", err)
+		}
+		if _, err := s.Advanced(p.ID, p.Engine); err != nil {
+			t.Fatal(err)
+		}
+		target, err := s.Resolve(p, "")
+		if err != nil || target.Cassandra.Consistency != "LOCAL_QUORUM" {
+			t.Fatalf("wrong defaults: %+v %v", target.Cassandra, err)
+		}
+	}
+}
+
 func Test_Move(t *testing.T) {
 	t.Parallel()
 	s := profiles.Store{Dir: t.TempDir()}

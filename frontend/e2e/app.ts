@@ -57,11 +57,18 @@ function engine() {
 const password = 'rilo-disposable'
 interface Image {
   run: string[]
+  password?: string
   port: string
   ready(ip: string): string[]
   /** Connects standard input and output to the server. The default is nc. */
-  pipe?(ip: string): string[]
+  pipe?(ip: string, port: string): string[]
 }
+/** For images without nc. */
+const bashPipe = (ip: string, port: string) => [
+  'bash',
+  '-c',
+  `exec 3<>/dev/tcp/${ip}/${port} 4<&0; cat <&4 >&3 & cat <&3; kill $!`,
+]
 const images = {
   postgres: {
     run: ['-e', 'POSTGRES_PASSWORD=' + password, 'docker.io/library/postgres:18-alpine'],
@@ -87,12 +94,26 @@ const images = {
     ],
     port: '27017',
     ready: (ip: string) => ['mongosh', '--quiet', '--host', ip, '--eval', 'db.hello().ok'],
-    // The image has no nc.
-    pipe: (ip: string) => [
-      'bash',
+    pipe: bashPipe,
+  },
+  cassandra: {
+    // The image starts without passwords, permissions and materialized views.
+    run: [
+      '-e',
+      'MAX_HEAP_SIZE=512M',
+      '-e',
+      'HEAP_NEWSIZE=128M',
+      'docker.io/library/cassandra:5.0',
+      'sh',
       '-c',
-      `exec 3<>/dev/tcp/${ip}/27017 4<&0; cat <&4 >&3 & cat <&3; kill $!`,
+      `sed -i 's/AllowAllAuthenticator/PasswordAuthenticator/; s/AllowAllAuthorizer/CassandraAuthorizer/
+        s/^materialized_views_enabled: false/materialized_views_enabled: true/' /etc/cassandra/cassandra.yaml
+       exec docker-entrypoint.sh cassandra -f`,
     ],
+    password: 'cassandra',
+    port: '9042',
+    ready: (ip: string) => ['cqlsh', '-u', 'cassandra', '-p', 'cassandra', ip, '-e', 'LIST ROLES'],
+    pipe: bashPipe,
   },
 } satisfies Record<string, Image>
 
@@ -114,10 +135,10 @@ async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postg
       .split(' ')[0]
     await expect(() =>
       execFileSync(cli, ['exec', id, ...image.ready(ip)], { stdio: 'ignore' }),
-    ).toPass({ timeout: 60_000, intervals: [500] })
+    ).toPass({ timeout: 150_000, intervals: [500] })
     // Published ports are unreachable from Windows on some Podman setups. Tunnel through exec instead.
     const tunnel = createServer((socket) => {
-      const pipe = image.pipe?.(ip) ?? ['nc', ip, image.port]
+      const pipe = image.pipe?.(ip, image.port) ?? ['nc', ip, image.port]
       const nc = spawn(cli, ['exec', '-i', id, ...pipe], {
         stdio: ['pipe', 'pipe', 'ignore'],
       })
@@ -131,7 +152,7 @@ async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postg
     await new Promise<void>((done) => tunnel.listen(0, '127.0.0.1', done))
     return {
       port: (tunnel.address() as AddressInfo).port,
-      password,
+      password: image.password ?? password,
       sh: (script: string, input?: Buffer) =>
         execFileSync(cli, ['exec', '-i', id, 'sh', '-c', script], { input }),
       stop: () => (tunnel.close(), remove()),
@@ -221,7 +242,13 @@ const database =
 
 export const test = base.extend<
   { rilo: Rilo },
-  { server: Server; tlsServer: Server & { ca: string }; clickhouse: Server; mongodb: Server }
+  {
+    server: Server
+    tlsServer: Server & { ca: string }
+    clickhouse: Server
+    mongodb: Server
+    cassandra: Server
+  }
 >({
   clickhouse: [
     database('RILO_TEST_CLICKHOUSE', () => container('rilo-ui-test-clickhouse', 'clickhouse')),
@@ -229,6 +256,10 @@ export const test = base.extend<
   ],
   mongodb: [
     database('RILO_TEST_MONGODB', () => container('rilo-ui-test-mongodb', 'mongodb')),
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  cassandra: [
+    database('RILO_TEST_CASSANDRA', () => container('rilo-ui-test-cassandra', 'cassandra')),
     { scope: 'worker', timeout: 180_000 },
   ],
   // Started only for the tests that ask for it.

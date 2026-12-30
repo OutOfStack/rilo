@@ -17,6 +17,6 @@ Fixes go into the next release. Older versions get no updates.
 
 - **Read-only mode prevents mistakes. It does not enforce permissions.** Anyone using Rilo can turn it off. On PostgreSQL, a query can also call a function whose effect no rollback undoes, such as `pg_terminate_backend`. For production, connect as a database user that can only read, or make the SQLite file read-only.
 - **SQL drafts are plain text.** They include any secrets you type, and closed tabs stay until you delete them. Changing the autosave folder leaves the old files in place.
-- **Interrupted writes can be partly saved.** A failed CSV import can leave earlier batches on ClickHouse, and a stopped MongoDB command keeps the changes it already made. If the connection drops, check the data before you retry on any database.
+- **Interrupted writes can be partly saved.** A failed CSV import can leave some rows on ClickHouse, Cassandra and ScyllaDB. A stopped MongoDB command keeps the changes it already made, and Cassandra and ScyllaDB may still apply a cancelled write. If the connection drops, check the data before you retry on any database.
 - **The Windows installer is not signed.** Download it only from the [releases page](https://github.com/OutOfStack/rilo/releases/latest).
 - **Your user account is the boundary.** A program that runs as you can read your drafts and exports, and may be able to read saved passwords.

@@ -1,4 +1,4 @@
-import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
+import { Cassandra, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import type { Extension } from '@codemirror/state'
 import type { engine, profiles } from './api'
@@ -6,7 +6,7 @@ import { ClickHouse, keyword } from './clickhouse.ts'
 import { quote, relations, name as sqlName } from './complete.ts'
 import type { Source } from './complete.ts'
 import * as mongo from './mongodb.ts'
-import { scanClickHouse, scanSQL, split } from './scope.ts'
+import { scanCQL, scanClickHouse, scanSQL, split } from './scope.ts'
 import type { Scan } from './scope.ts'
 
 /** Everything that differs between database engines in the interface. */
@@ -18,6 +18,8 @@ export interface Engine {
   /** Values of a new connection that differ from PostgreSQL. */
   defaults: Partial<profiles.Profile>
   portLabel: string
+  /** What the server calls a database, if it has another name. */
+  databaseLabel?: string
   /** The server may accept connections without a username. */
   anonymous?: boolean
   /** The usual ports with and without TLS, if they differ. */
@@ -52,7 +54,7 @@ export interface Engine {
 }
 
 export const isNumeric = (type: string) =>
-  /^((nullable|lowcardinality)\()*((big|small|tiny|u)?int(eger|\d+)?|numeric|decimal\d*|real|double|b?float\d*|oid)\b/i.test(
+  /^((nullable|lowcardinality)\()*((big|small|tiny|u)?int(eger|\d+)?|varint|counter|numeric|decimal\d*|real|double|b?float\d*|oid)\b/i.test(
     type,
   )
 
@@ -130,12 +132,39 @@ const mongodb: Engine = {
   drafts: mongo.drafts,
 }
 
+const cqlLanguage = language(Cassandra)
+const cassandra: Engine = {
+  name: 'Cassandra',
+  badge: 'CA',
+  defaults: { Port: 9042, Database: 'system' },
+  portLabel: 'Port',
+  databaseLabel: 'Keyspace',
+  anonymous: true,
+  writes: 'Writes enabled. Rilo cannot roll them back.',
+  text: 'CQL',
+  generate: 'Generate CQL',
+  starter: 'SELECT cluster_name, release_version FROM system.local;',
+  activity: 'Clients connected to this node. Rilo appears too.',
+  info: 'As the connected node knows them. Your user may not see every role and permission.',
+  scan: scanCQL,
+  // The server accepts only one at a time.
+  statements: (text) => split(text, scanCQL),
+  ...cqlLanguage,
+  // It accepts only one row, too.
+  insert: (columns, rows, query) =>
+    rows!.map((row) => cqlLanguage.insert(columns, [row], query)).join('\n'),
+}
+
+const scylladb: Engine = { ...cassandra, name: 'ScyllaDB', badge: 'SC' }
+
 /** The keys are the values of Profile.Engine. */
 export const engines: Record<string, Engine> = {
   '': postgres,
   sqlite,
   clickhouse,
   mongodb,
+  cassandra,
+  scylladb,
 }
 
 export const engineOf = (p?: profiles.Profile) => engines[p?.Engine ?? ''] ?? postgres
@@ -150,8 +179,11 @@ const wholeTable = RegExp(
 
 function language(dialect: SQLDialect) {
   const clickhouse = dialect === ClickHouse
+  const cql = dialect === Cassandra
   function literal(value: string | null, type: string) {
     if (value === null) return 'NULL'
+    // The backend sends all other types as CQL writes them.
+    if (cql && !/^(ascii|text|inet|date|time|timestamp)$/.test(type)) return value
     if (isNumeric(type) && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value)) return value
     // ponytail: a text of this form in a BLOB column becomes a BLOB. The backend would have to send the type of each value.
     if (dialect === SQLite && /^(blob)?$/.test(type) && /^X'[\dA-F]*'$/.test(value)) return value
@@ -180,16 +212,25 @@ function language(dialect: SQLDialect) {
       const queries = new Map([['SELECT', preview(o)]])
       if (d.DDL) queries.set('DDL', d.DDL)
       if (['r', 'p'].includes(o.Kind) && d.Names?.length) {
-        queries.set(
-          'INSERT',
-          `INSERT INTO ${name} (${d.Names.join(', ')})\nVALUES (${d.Names.map((_, i) => '$' + (i + 1)).join(', ')});`,
-        )
+        const marker = (i: number) => (cql ? '?' : '$' + (i + 1))
+        // Only an engine that needs the whole key in WHERE, and cannot change it, sends one.
+        const keys = d.Keys ?? []
+        const where = keys.map((n) => n + ' = ?').join(' AND ') || '1 = 0'
+        const set = d.Names.filter((n) => !keys.includes(n))
+        // CQL can only add to a counter. Such a table has no other columns besides its key.
+        const counters = cql && d.Fields?.some((f) => / counter( STATIC)?$/.test(f))
+        if (!counters)
+          queries.set(
+            'INSERT',
+            `INSERT INTO ${name} (${d.Names.join(', ')})\nVALUES (${d.Names.map((_, i) => marker(i)).join(', ')});`,
+          )
         // In SQLite, false can be the name of a column.
-        queries.set(
-          'UPDATE',
-          `${clickhouse ? `ALTER TABLE ${name}\nUPDATE` : `UPDATE ${name}\nSET`} ${d.Names.map((n, i) => n + ' = $' + (i + 1)).join(',\n    ')}\nWHERE 1 = 0;`,
-        )
-        queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE 1 = 0;')
+        if (set.length)
+          queries.set(
+            'UPDATE',
+            `${clickhouse ? `ALTER TABLE ${name}\nUPDATE` : `UPDATE ${name}\nSET`} ${set.map((n, i) => `${n} = ${counters ? n + ' + ' : ''}${marker(i)}`).join(',\n    ')}\nWHERE ${where};`,
+          )
+        queries.set('DELETE', 'DELETE FROM ' + name + '\nWHERE ' + where + ';')
       }
       return queries
     },
