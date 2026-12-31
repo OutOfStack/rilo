@@ -10,7 +10,7 @@ import (
 // Conn is one database session. Callers must not use it concurrently.
 type Conn interface {
 	// Run executes statements in order and keeps up to limit rows of each result.
-	// ClickHouse, MongoDB, Cassandra and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
+	// Only SQLite and writable PostgreSQL sessions accept a whole script in one item.
 	Run(ctx context.Context, statements []string, limit int) Outcome
 	Catalog(ctx context.Context) ([]Relation, error)
 	Details(ctx context.Context, obj Relation) (Details, error)

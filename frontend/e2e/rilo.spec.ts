@@ -49,6 +49,13 @@ async function choose(page: Page, cell: string, item: string) {
   await button(page.locator('#cellMenu'), item).click()
 }
 
+/** Inserts the highlighted suggestion. The list ignores keys for a moment after it opens. */
+const accept = (page: Page, suggestions: Locator) =>
+  expect(async () => {
+    await page.keyboard.press('Enter')
+    await expect(suggestions).toHaveCount(0, { timeout: 100 })
+  }).toPass()
+
 /** Saves the open connection form and waits for the connection. */
 async function save(page: Page, engine: string, readOnly: boolean) {
   await dialog(page).getByLabel('Read-only mode').setChecked(readOnly)
@@ -1119,11 +1126,7 @@ test.describe('MongoDB', () => {
     await expect(suggestions).toHaveText(['itemscollection', 'namesview'])
     await page.keyboard.type('it')
     await expect(suggestions).toHaveText(['itemscollection'])
-    // The list ignores keys for a moment after it opens.
-    await expect(async () => {
-      await page.keyboard.press('Enter')
-      await expect(suggestions).toHaveCount(0, { timeout: 100 })
-    }).toPass()
+    await accept(page, suggestions)
     await page.keyboard.type(', filter: { na')
     await expect(suggestions.first()).toHaveText('nameitems')
     await expect(page.locator('.cm-content')).toHaveText('{ find: "items", filter: { na}}')
@@ -1306,11 +1309,7 @@ CREATE MATERIALIZED VIEW names AS SELECT name, id, "Day" FROM items
     await expect(suggestions).toHaveText(['itemstable', 'namesmaterialized view'])
     await page.keyboard.type('items WHERE Da')
     await expect(suggestions.first()).toHaveText('Dayitems')
-    // The list ignores keys for a moment after it opens.
-    await expect(async () => {
-      await page.keyboard.press('Enter')
-      await expect(suggestions).toHaveCount(0, { timeout: 100 })
-    }).toPass()
+    await accept(page, suggestions)
     await expect(page.locator('.cm-content')).toHaveText('SELECT * FROM rilo_ui.items WHERE "Day"')
 
     const csv = join(rilo.dir, 'rows.csv')
@@ -1359,6 +1358,201 @@ CREATE MATERIALIZED VIEW names AS SELECT name, id, "Day" FROM items
     await run(page, 'USE missing;')
     await expect(alert(page)).toHaveText('Keyspace does not exist.')
     expect(await value(page, 'SELECT count(*) FROM items;')).toBe('2')
+    await expect(page.locator('#commit')).toBeHidden()
+  })
+})
+
+test.describe('Vertica', () => {
+  test.skip(
+    !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_VERTICA_PORT,
+    'Needs a Vertica server',
+  )
+
+  async function form(page: Page, server: Server) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('Vertica')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(server.port))
+    await editor.getByLabel('Database').fill('rilo')
+    await editor.locator('#password').fill(server.password)
+    await editor.getByLabel('Use TLS').uncheck()
+    return editor
+  }
+  async function open(page: Page, server: Server, readOnly = false) {
+    await form(page, server)
+    await save(page, 'Vertica', readOnly)
+  }
+  /** Recreates the rilo_ui schema. */
+  async function seedVertica(page: Page) {
+    await script(
+      page,
+      `DROP SCHEMA IF EXISTS rilo_ui CASCADE;
+CREATE SCHEMA rilo_ui;
+SET SEARCH_PATH TO rilo_ui;
+CREATE TABLE Items (id INT PRIMARY KEY, "Unit Price" NUMERIC(10,2), number VARCHAR(20));
+INSERT INTO items VALUES (1, 1.50, 'it''s; fine');
+INSERT INTO items VALUES (2, 12345678.90, NULL);
+CREATE VIEW names AS SELECT id, number FROM items;
+CREATE SEQUENCE ids;
+CREATE FUNCTION twice(x INT) RETURN INT AS BEGIN RETURN x * 2; END;`,
+    )
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveCount(9)
+    await page.locator('#tree .schema').filter({ hasText: 'rilo_ui' }).click()
+  }
+
+  test('VER-01 suggests its defaults, tests and connects', async ({ page, vertica }) => {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('Vertica')
+    await expect(editor.getByLabel('Port')).toHaveValue('5433')
+    await expect(editor.getByLabel('Username')).toHaveValue('dbadmin')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(vertica.port))
+    await editor.getByLabel('Database').fill('rilo')
+    await editor.locator('#password').fill(vertica.password)
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText('the server does not offer TLS')
+    await editor.getByLabel('Use TLS').uncheck()
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(
+      /^Connected · Vertica \d+\.\S+ · rilo as dbadmin · \d+ ms$/,
+    )
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^Vertica \d+\.\S+ · .+ · Unencrypted$/)
+    await expect(page.locator('#databases').getByLabel('Vertica, connected')).toBeVisible()
+    await run(page)
+    expect(await rows(page)).toEqual([['rilo', 'dbadmin']])
+    await button(page, 'Activity').click()
+    await expect(dialog(page)).toContainText('Current client sessions visible to your user.')
+    await expect(dialog(page).locator('tbody')).toContainText('Rilo')
+    await page.locator('#dismiss').click()
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('h3')).toHaveText([
+      'Database',
+      'Nodes',
+      'Users',
+      'Roles',
+      'Grants',
+      'Resource pools',
+    ])
+    await expect(
+      dialog(page).locator('section', { has: page.getByRole('heading', { name: 'Users' }) }),
+    ).toContainText('dbadmin')
+  })
+
+  test('VER-02 a failed connection explains why', async ({ page, vertica }) => {
+    const editor = await form(page, vertica)
+    await editor.locator('#password').fill('wrong')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toHaveText(
+      'authentication failed (28000). Check credentials and access rules',
+    )
+    await editor.locator('#password').fill(vertica.password)
+    await editor.getByLabel('Database').fill('missing')
+    await button(editor, 'Save & connect').click()
+    await expect(feedback(page)).toHaveText('database does not exist')
+    await expect(page.locator('#status')).toHaveText('Disconnected')
+  })
+
+  test('VER-03 browses, suggests, generates and imports', async ({ page, rilo, vertica }) => {
+    await open(page, vertica)
+    await seedVertica(page)
+    await expect(page.locator('#tree .object')).toHaveText(['Items', 'namesV'])
+    await page.getByRole('button', { name: 'Items, table' }).dblclick()
+    await expect(page.locator('#grid tbody tr')).toHaveCount(2)
+    expect((await rows(page)).sort()).toEqual([
+      ['1', '1.50', "it's; fine"],
+      ['2', '12345678.90', 'NULL'],
+    ])
+    await choose(page, "it's; fine", 'Copy row as INSERT')
+    await expect
+      .poll(() => rilo.copied())
+      .toBe(
+        `INSERT INTO "rilo_ui"."Items" ("id", "Unit Price", "number") VALUES\n  (1, 1.50, 'it''s; fine');`,
+      )
+    await button(page, 'Actions for Items').click()
+    await button(page, 'Details…').click()
+    await expect(dialog(page).locator('h3')).toHaveText(['Columns', 'Constraints', 'Projections'])
+    for (const text of ['PRIMARY KEY (id)', 'Items_super superprojection'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Actions for Items').click()
+    await button(page, 'Generate SQL…').click()
+    await button(dialog(page), 'UPDATE').click()
+    await expect(page.locator('.cm-content')).toContainText('"Unit Price" = ?')
+    await run(page)
+    await expect(alert(page)).toHaveText('Replace every ? with a value.')
+
+    const suggestions = page.locator('.cm-tooltip-autocomplete li')
+    await write(page, '')
+    await page.keyboard.type('SELECT * FROM RILO_UI.')
+    await expect(suggestions).toHaveText(['Itemstable', 'namesview'])
+    await page.keyboard.type('items WHERE num')
+    await expect(suggestions.first()).toHaveText('numberItems')
+    await accept(page, suggestions)
+    await expect(page.locator('.cm-content')).toHaveText(
+      'SELECT * FROM RILO_UI.items WHERE "number"',
+    )
+
+    const csv = join(rilo.dir, 'rows.csv')
+    writeFileSync(csv, 'id,number\n3,\n4,"a\nb"\n')
+    rilo.pick(csv)
+    await button(page, 'Actions for Items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText('2 rows appended')
+    await button(dialog(page), 'Close').click()
+    writeFileSync(csv, 'id\n5\nx\n')
+    await button(page, 'Actions for Items').click()
+    await button(page, 'Import CSV…').click()
+    await expect(dialog(page)).toContainText(
+      "data row 2: Invalid integer format 'x' for column 1 (id)",
+    )
+    await button(dialog(page), 'Close').click()
+    await run(page, 'SELECT id, LENGTH(number) FROM rilo_ui.items WHERE id > 2 ORDER BY id;')
+    expect(await rows(page)).toEqual([
+      ['3', '0'],
+      ['4', '3'],
+    ])
+  })
+
+  test('VER-04 read-only mode refuses every write', async ({ page, vertica }) => {
+    await open(page, vertica, true)
+    await run(page, 'CREATE SCHEMA refused;')
+    await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    await run(page, 'SELECT 1 INTO TABLE public.refused;')
+    await expect(alert(page)).toContainText('Cannot issue this command in a read-only transaction')
+    expect(await value(page, 'WITH x AS (SELECT 7) SELECT * FROM x;')).toBe('7')
+  })
+
+  test('VER-05 keeps transactions open and reports errors', async ({ page, vertica }) => {
+    await open(page, vertica)
+    await seedVertica(page)
+    await script(page, 'BEGIN;\nDELETE FROM items;\nSELECT nope;\nCOMMIT;')
+    await expect(alert(page)).toHaveText(
+      'Statement 3: 42703 · Column "nope" does not exist. Earlier statements ran.',
+    )
+    await expect(page.locator('#sets option')).toHaveText(['1 · BEGIN', '2 · DELETE 2'])
+    await expect(page.locator('#commit')).toBeVisible()
+    await button(page, 'Rollback').click()
+    await expect(page.locator('#commit')).toBeHidden()
+    expect(await value(page, 'SELECT SUM(twice(id)) FROM items;')).toBe('6')
+    await run(page, "COPY items FROM LOCAL 'C:/data.csv';")
+    await expect(alert(page)).toContainText('Files of this computer are not sent to the server.')
+    await write(
+      page,
+      `SELECT COUNT(*) FROM v_catalog.system_columns a, v_catalog.system_columns b, v_catalog.system_columns c
+WHERE a.ordinal_position * b.ordinal_position + c.ordinal_position = 0;`,
+    )
+    await page.locator('#run').click()
+    await button(page, 'Cancel').click()
+    await expect(alert(page)).toHaveText('Statement cancelled.')
+    expect(await value(page, 'SELECT COUNT(*) FROM items;')).toBe('2')
+    await run(page, 'BEGIN;')
+    await expect(page.locator('#commit')).toBeVisible()
+    await run(page, 'TRUNCATE TABLE items;')
     await expect(page.locator('#commit')).toBeHidden()
   })
 })

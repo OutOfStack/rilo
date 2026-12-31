@@ -59,6 +59,8 @@ interface Image {
   run: string[]
   password?: string
   port: string
+  /** The address of the server, if it is not the one of the container. */
+  ip?: string
   ready(ip: string): string[]
   /** Connects standard input and output to the server. The default is nc. */
   pipe?(ip: string, port: string): string[]
@@ -115,6 +117,31 @@ const images = {
     ready: (ip: string) => ['cqlsh', '-u', 'cassandra', '-p', 'cassandra', ip, '-e', 'LIST ROLES'],
     pipe: bashPipe,
   },
+  vertica: {
+    // The image has only the server. The database is created without Vertica's cluster tools.
+    run: [
+      '--user',
+      '5000:5000',
+      '--entrypoint',
+      'bash',
+      'docker.io/opentext/vertica-k8s:25.3.0-8-minimal',
+      '-c',
+      `set -e
+       node=v_rilo_node0001 catalog=/tmp/rilo/catalog/v_rilo_node0001_catalog
+       mkdir -p /tmp/rilo/catalog /tmp/rilo/data
+       vertica=/opt/vertica
+       $vertica/bin/bootstrap-catalog -C rilo -D $catalog -n $node -H 127.0.0.1 -p 5433 -c 127.0.0.1 -T \
+         -U dbadmin -a ${password} -A password -S /tmp/rilo/data \
+         -L $vertica/config/licensing/vertica_community_edition.license.key
+       $vertica/bin/vertica -D $catalog -C rilo -n $node -h 127.0.0.1 -p 5433 -P 4803 -Y ipv4 >/dev/null
+       exec sleep infinity`,
+    ],
+    port: '5433',
+    ip: '127.0.0.1',
+    ready: (ip: string) =>
+      `/opt/vertica/bin/vsql -h ${ip} -d rilo -U dbadmin -w ${password} -c COMMIT`.split(' '),
+    pipe: bashPipe,
+  },
 } satisfies Record<string, Image>
 
 async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postgres') {
@@ -130,9 +157,9 @@ async function container(id = 'rilo-ui-test', kind: keyof typeof images = 'postg
   })
   try {
     // The image trusts container loopback, so connect to its own address to require the password.
-    const ip = execFileSync(cli, ['exec', id, 'hostname', '-i'], { encoding: 'utf8' })
-      .trim()
-      .split(' ')[0]
+    const ip =
+      image.ip ??
+      execFileSync(cli, ['exec', id, 'hostname', '-i'], { encoding: 'utf8' }).trim().split(' ')[0]
     await expect(() =>
       execFileSync(cli, ['exec', id, ...image.ready(ip)], { stdio: 'ignore' }),
     ).toPass({ timeout: 150_000, intervals: [500] })
@@ -248,6 +275,7 @@ export const test = base.extend<
     clickhouse: Server
     mongodb: Server
     cassandra: Server
+    vertica: Server
   }
 >({
   clickhouse: [
@@ -260,6 +288,10 @@ export const test = base.extend<
   ],
   cassandra: [
     database('RILO_TEST_CASSANDRA', () => container('rilo-ui-test-cassandra', 'cassandra')),
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  vertica: [
+    database('RILO_TEST_VERTICA', () => container('rilo-ui-test-vertica', 'vertica')),
     { scope: 'worker', timeout: 180_000 },
   ],
   // Started only for the tests that ask for it.

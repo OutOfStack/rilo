@@ -49,6 +49,21 @@ test('INSERT names the table only if the query returned whole rows of one', () =
     assert.equal(table(query), name, query.slice(0, 50))
 })
 
+test('Vertica inserts one row at a time', () => {
+  const into = 'INSERT INTO shop.t ("a ""b""") VALUES\n  ('
+  for (const [type, value, written] of [
+    ['numeric', '1.50', '1.50'],
+    ['float', 'NaN', "'NaN'"],
+    ['varbinary', '\\000\\377\\\\A', "'\\000\\377\\\\A'"],
+    ['interval day to second', '1 02:00', "'1 02:00'"],
+    ['bool', 't', "'t'"],
+  ])
+    assert.equal(
+      insert('vertica', type, [value, null], 'SELECT * FROM shop.t LIMIT 50'),
+      into + written + ');\n' + into + 'NULL);',
+    )
+})
+
 test('CQL inserts one row at a time and names the whole key', () => {
   for (const [type, value, written] of [
     ['text', "it's", "'it''s'"],

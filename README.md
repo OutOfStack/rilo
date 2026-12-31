@@ -2,7 +2,7 @@
 
 Rilo is a compact desktop database client for Windows and macOS. Browse a schema, write SQL, and inspect results in one window. The active database, optional environment label, and read-only status stay visible while you work.
 
-Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra** and **ScyllaDB** servers and **SQLite** files.
+Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra**, **ScyllaDB** and **Vertica** servers and **SQLite** files.
 
 | Database | Supported | Tested with |
 | --- | --- | --- |
@@ -11,6 +11,7 @@ Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra** and *
 | MongoDB | 7.0 or newer | 7.0, 9.0, a free Atlas cluster with 8.0 |
 | Cassandra | 4.1 or newer | 4.1, 5.0 |
 | ScyllaDB | 2025.1 or newer | 2025.1, 2026.4 |
+| Vertica | 25.3 or newer | 25.3 |
 | SQLite | SQLite 3 files | The SQLite version built into Rilo |
 
 Older servers may work but are not tested.
@@ -36,16 +37,16 @@ Drag the divider above **Results** to resize the grid, or focus it and use the u
 - **Type less.** The editor suggests keywords, schemas, tables, views, and columns as you type.
 - **Run just the selection.** Highlight SQL and press `Ctrl+Enter` on Windows or `⌘ Return` on macOS. With nothing selected, Rilo marks and runs the statement at the cursor. The arrow beside **Run** previews the whole script.
 - **Find an object.** Press `Ctrl+P` or `⌘ P` to search by name. Tables, views (**V**), and materialized views (**MV**) appear together under each schema. Double-click to preview up to 50 rows.
-- **See functions, sequences, and types.** On PostgreSQL they are grouped under each schema. Double-click one to read its definition.
-- **Inspect or change data.** Open **…** on a table to see columns, constraints, indexes, and triggers, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your role on PostgreSQL and the running queries on ClickHouse and MongoDB, and the connected clients on Cassandra and ScyllaDB.
-- **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, keyspaces, nodes, roles, and permissions on Cassandra and ScyllaDB, and file details on SQLite. It changes nothing.
+- **See functions, sequences, and types.** On PostgreSQL and Vertica, functions and sequences are grouped under each schema, and on PostgreSQL also types. Double-click one to read its definition.
+- **Inspect or change data.** Open **…** on a table to see columns, constraints, indexes, and triggers, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your user on PostgreSQL and Vertica, the running queries on ClickHouse and MongoDB, and the connected clients on Cassandra and ScyllaDB.
+- **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, keyspaces, nodes, roles, and permissions on Cassandra and ScyllaDB, nodes, users, roles, grants, and resource pools on Vertica, and file details on SQLite. It changes nothing.
 - **Copy from the results.** Right-click a cell to copy its value, or its row as CSV, JSON Lines, or `INSERT`. Click row numbers to select several rows. Double-click a cell to see a long value whole, with JSON spread over lines.
 - **Keep your queries.** Double-click a tab to rename it. Closing a tab keeps its SQL. The clock beside **+** lists closed tabs, so you can find, reopen, or delete them.
 - **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. Export includes only loaded rows.
 
 ## Connections
 
-Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. Drag entries to reorder them, or right-click one to edit, duplicate, or delete it. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, **CA** Cassandra, **SC** ScyllaDB, and **SL** SQLite. A filled badge is connected and an outlined one is not.
+Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. Drag entries to reorder them, or right-click one to edit, duplicate, or delete it. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, **CA** Cassandra, **SC** ScyllaDB, **VE** Vertica, and **SL** SQLite. A filled badge is connected and an outlined one is not.
 
 Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database, and shows the engine and the environment, or the host if none is set. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
 
@@ -76,6 +77,12 @@ For MongoDB Atlas, enter the host name from its connection string and set `srv =
 Write CQL. The editor suggests keyspaces, tables, and columns, and quotes the names that need it. `BEGIN BATCH … APPLY BATCH` runs as one statement. Rilo connects only to the node you enter, with the consistency level `LOCAL_QUORUM` unless you change it in **Edit advanced file**.
 
 Every statement is final. **Cancel** stops waiting, but the server may still apply a write. A CSV import replaces the values of rows with the same key, and one that fails can leave some rows.
+
+## Vertica
+
+The editor suggests schemas, tables, and columns, and quotes the names that need it. **Details** shows projections in place of indexes. `COPY` can read files on the server, but not files on your computer. Use **Import CSV** for those.
+
+Statements outside a transaction are saved at once. Inside one, `CREATE`, `ALTER`, `DROP`, and `TRUNCATE` save everything before them, even if they fail.
 
 ## SQL autosave
 

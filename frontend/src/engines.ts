@@ -6,8 +6,9 @@ import { ClickHouse, keyword } from './clickhouse.ts'
 import { quote, relations, name as sqlName } from './complete.ts'
 import type { Source } from './complete.ts'
 import * as mongo from './mongodb.ts'
-import { scanCQL, scanClickHouse, scanSQL, split } from './scope.ts'
+import { scanCQL, scanClickHouse, scanSQL, scanVertica, split } from './scope.ts'
 import type { Scan } from './scope.ts'
+import { Vertica } from './vertica.ts'
 
 /** Everything that differs between database engines in the interface. */
 export interface Engine {
@@ -32,6 +33,8 @@ export interface Engine {
   generate: string
   /** The query in the first tab of a connection. */
   starter: string
+  /** What Details shows in place of indexes. */
+  indexes?: string
   /** What the Activity dialog lists. Without it, the button is disabled. */
   activity?: string
   /** What to know about the lists in Database info. */
@@ -132,7 +135,6 @@ const mongodb: Engine = {
   drafts: mongo.drafts,
 }
 
-const cqlLanguage = language(Cassandra)
 const cassandra: Engine = {
   name: 'Cassandra',
   badge: 'CA',
@@ -149,13 +151,30 @@ const cassandra: Engine = {
   scan: scanCQL,
   // The server accepts only one at a time.
   statements: (text) => split(text, scanCQL),
-  ...cqlLanguage,
-  // It accepts only one row, too.
-  insert: (columns, rows, query) =>
-    rows!.map((row) => cqlLanguage.insert(columns, [row], query)).join('\n'),
+  ...language(Cassandra),
 }
 
 const scylladb: Engine = { ...cassandra, name: 'ScyllaDB', badge: 'SC' }
+
+const vertica: Engine = {
+  name: 'Vertica',
+  badge: 'VE',
+  defaults: { Port: 5433, Database: '', Username: 'dbadmin' },
+  portLabel: 'Port',
+  writes:
+    'Writes enabled. Statements outside a transaction commit automatically. CREATE, ALTER, DROP and TRUNCATE also commit an open transaction.',
+  text: 'SQL',
+  generate: 'Generate SQL',
+  starter: 'SELECT current_database(), current_user();',
+  indexes: 'Projections',
+  activity:
+    'Current client sessions visible to your user. Rilo uses a separate session for metadata.',
+  info: 'As the connected node knows them. Your user may not see every user, role and grant.',
+  scan: scanVertica,
+  // The server accepts only one at a time.
+  statements: (text) => split(text, scanVertica),
+  ...language(Vertica),
+}
 
 /** The keys are the values of Profile.Engine. */
 export const engines: Record<string, Engine> = {
@@ -165,6 +184,7 @@ export const engines: Record<string, Engine> = {
   mongodb,
   cassandra,
   scylladb,
+  vertica,
 }
 
 export const engineOf = (p?: profiles.Profile) => engines[p?.Engine ?? ''] ?? postgres
@@ -180,6 +200,8 @@ const wholeTable = RegExp(
 function language(dialect: SQLDialect) {
   const clickhouse = dialect === ClickHouse
   const cql = dialect === Cassandra
+  // An INSERT of these engines accepts only one row. They also use ? for a parameter.
+  const single = cql || dialect === Vertica
   function literal(value: string | null, type: string) {
     if (value === null) return 'NULL'
     // The backend sends all other types as CQL writes them.
@@ -201,18 +223,19 @@ function language(dialect: SQLDialect) {
     qualified,
     preview,
     alters: /\b(create|alter|drop|rename|attach|detach)\b/i,
-    insert: (columns: engine.Column[], rows: engine.Result['Rows'], query: string) =>
-      `INSERT INTO ${wholeTable.exec(query)?.[1] ?? 'table_name'} (${columns.map((c) => quote(c.Name, clickhouse)).join(', ')}) VALUES\n` +
-      rows!
-        .map((row) => '  (' + row!.map((v, i) => literal(v, columns[i].Type)).join(', ') + ')')
-        .join(',\n') +
-      ';',
+    insert(columns: engine.Column[], rows: engine.Result['Rows'], query: string) {
+      const into = `INSERT INTO ${wholeTable.exec(query)?.[1] ?? 'table_name'} (${columns.map((c) => quote(c.Name, clickhouse)).join(', ')}) VALUES\n`
+      const values = rows!.map(
+        (row) => '  (' + row!.map((v, i) => literal(v, columns[i].Type)).join(', ') + ')',
+      )
+      return into + values.join(single ? ';\n' + into : ',\n') + ';'
+    },
     drafts(o: engine.Relation, d: engine.Details) {
       const name = qualified(o)
       const queries = new Map([['SELECT', preview(o)]])
       if (d.DDL) queries.set('DDL', d.DDL)
       if (['r', 'p'].includes(o.Kind) && d.Names?.length) {
-        const marker = (i: number) => (cql ? '?' : '$' + (i + 1))
+        const marker = (i: number) => (single ? '?' : '$' + (i + 1))
         // Only an engine that needs the whole key in WHERE, and cannot change it, sends one.
         const keys = d.Keys ?? []
         const where = keys.map((n) => n + ' = ?').join(' AND ') || '1 = 0'

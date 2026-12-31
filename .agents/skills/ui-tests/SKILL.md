@@ -11,7 +11,7 @@ description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Pl
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse, MongoDB and Cassandra servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse, MongoDB, Cassandra and Vertica servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -159,6 +159,18 @@ These start a container named `rilo-ui-test-cassandra` from `cassandra:5.0`, whi
 | CAS-03 | Preview a table, copy a row as `INSERT`, open **Details**, generate and run DELETE, type a keyspace and a dot, then part of a column. Import 2 rows, one with an existing key, then a file with a bad number. | The draft names the whole key and running it asks for values. Tables and columns are suggested and `"Day"` is quoted. The question says that existing keys are replaced. The bad file names data row 2. |
 | CAS-04 | In read-only mode run `CREATE KEYSPACE`, a batch and `DESCRIBE`. | The first two are refused. The last one runs. |
 | CAS-05 | Run a script with `USE` and a batch, then one with a missing column, then `USE` with a missing keyspace. | The batch runs as one statement. The error names statement 2 and code 2200, and the third does not run. The keyspace of the tab stays. |
+
+### Vertica
+
+These start a container named `rilo-ui-test-vertica` from `opentext/vertica-k8s:25.3.0-8-minimal`, which runs under the license of Vertica Community Edition. To use an existing server, set `RILO_TEST_VERTICA_PORT` to its port and `RILO_TEST_VERTICA_PASSWORD` to the password of `dbadmin`. It needs a database `rilo` and no TLS. The tests drop and recreate the `rilo_ui` schema. They are skipped when only `RILO_TEST_PORT` is set.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| VER-01 | Choose **Vertica**. Test with TLS, then without. Connect, run the starter query and open **Activity** and **Database info**. | Port is 5433 and **Username** `dbadmin`. The first test says that the server does not offer TLS. Badge and footer show Vertica. Database info lists the database, nodes, users, roles, grants and resource pools. |
+| VER-02 | Connect with a wrong password, then with a missing database. | Each shows its own reason. Rilo stays disconnected. |
+| VER-03 | Preview a table, copy a row as `INSERT`, open **Details**, generate and run UPDATE, type a schema and a dot, then part of a column. Import 2 rows, then a file with a bad number. | Details has **Projections**. Running the draft asks for values. Tables and columns are suggested and `"number"` is quoted. The bad file names data row 2 and adds nothing. |
+| VER-04 | In read-only mode run `CREATE SCHEMA`, `SELECT … INTO TABLE` and `WITH`. | The first two are refused. The last one runs. |
+| VER-05 | Run a script that fails in a transaction and roll back. Run `COPY … FROM LOCAL`. Cancel a slow query. Run `TRUNCATE` in a transaction. | The error names statement 3, and **Commit** and **Rollback** stay. The rows are back. Rilo does not send the file. **Statement cancelled.** `TRUNCATE` ends the transaction, so **Commit** disappears. |
 
 ### Objects
 

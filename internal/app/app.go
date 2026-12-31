@@ -16,6 +16,7 @@ import (
 	"github.com/outofstack/rilo/internal/engine/mongodb"
 	"github.com/outofstack/rilo/internal/engine/postgres"
 	"github.com/outofstack/rilo/internal/engine/sqlite"
+	"github.com/outofstack/rilo/internal/engine/vertica"
 	"github.com/outofstack/rilo/internal/profiles"
 )
 
@@ -79,6 +80,7 @@ const (
 var drivers = map[string]driver{
 	"":                 {connector(postgres.Connect), quoteName, oneTransaction},
 	profiles.SQLite:    {connector(sqlite.Connect), quoteName, oneTransaction},
+	profiles.Vertica:   {connector(vertica.Connect), quoteName, oneTransaction},
 	profiles.Cassandra: {connector(cassandra.Connect), quoteName, eachRow},
 	profiles.ScyllaDB:  {connector(cassandra.Connect), quoteName, eachRow},
 	// Collections do not accept a CSV import.

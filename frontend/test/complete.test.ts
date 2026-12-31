@@ -5,6 +5,7 @@ import { Cassandra, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { ClickHouse, keyword } from '../src/clickhouse.ts'
 import { quote, relations } from '../src/complete.ts'
+import { Vertica } from '../src/vertica.ts'
 
 const items = [
   { Schema: 'public', Name: 'items', Kind: 'r', Columns: ['id', 'name', 'Unit Price'] },
@@ -119,6 +120,26 @@ test('an open quote keeps the name quoted', () => {
   assert.equal(accept('SELECT * FROM billing.c|;', 'customers'), 'SELECT * FROM billing.customers;')
   assert.equal(inserts('SELECT "Unit Price"| FROM items'), null)
   assert.deepEqual(inserts('SELECT * FROM billing."i|"'), ['"customers"', '"items"'])
+})
+
+test('Vertica names ignore case and need quotes for its own reserved words', () => {
+  const list = [
+    { Schema: 'public', Name: 'Orders', Kind: 'r', Columns: ['Id', 'number', 'Unit Price'] },
+    { Schema: 'Shop', Name: 'match', Kind: 'v', Columns: ['total'] },
+  ]
+  const suggest = (text: string) => inserts(text, Vertica, list)
+  const columns = ['"Unit Price"', '"number"', 'Id']
+  assert.deepEqual(suggest('SELECT * FROM o|'), ['Orders', 'Shop', 'Shop."match"', 'public'])
+  assert.deepEqual(suggest('SELECT x.| FROM PUBLIC.orders x'), columns)
+  assert.deepEqual(suggest('SELECT x.| FROM "ORDERS" AS x'), columns)
+  assert.deepEqual(suggest('SELECT * FROM SHOP.|'), ['"match"'])
+  // These words follow a table and are not its alias.
+  for (const text of ['TIMESERIES ts', 'MINUS SELECT', 'WHERE']) {
+    const options = suggest(`SELECT n| FROM Orders ${text}`)!
+    assert.ok(!options.includes(text.split(' ')[0].toLowerCase()), text)
+    assert.ok(options.includes('Id'), text)
+  }
+  assert.ok(suggest('UPDATE Orders SET n|')!.includes('Id'))
 })
 
 test('ClickHouse names keep their case and can stand in backticks', () => {

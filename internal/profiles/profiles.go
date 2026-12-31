@@ -58,6 +58,8 @@ const (
 	Cassandra = "cassandra"
 	// ScyllaDB is the same as Cassandra under its own name.
 	ScyllaDB = "scylladb"
+	// Vertica is the Engine of a profile for a Vertica server.
+	Vertica = "vertica"
 )
 
 // Profile holds connection settings that can be stored outside the credential vault.
@@ -254,10 +256,10 @@ idle_timeout_minutes = 30
 
 const sqliteTemplate = "# Also limits the wait for a file that another program has locked.\n" + timeouts
 
-const clickhouseTemplate = timeouts + `# ca_file = "/path/to/your-ca.pem"
+const serverTemplate = timeouts + `# ca_file = "/path/to/your-ca.pem"
 `
 
-const template = clickhouseTemplate + `
+const template = serverTemplate + `
 [postgres]
 application_name = "Rilo"
 # search_path = ["public", "billing"]
@@ -273,7 +275,7 @@ auth_source = "admin"
 # srv = true
 `
 
-const cassandraTemplate = clickhouseTemplate + `
+const cassandraTemplate = serverTemplate + `
 [cassandra]
 # How many replicas must answer, for example ONE, LOCAL_QUORUM or ALL.
 consistency = "LOCAL_QUORUM"
@@ -287,10 +289,11 @@ var engines = map[string]struct {
 }{
 	"":         {template: template},
 	SQLite:     {template: sqliteTemplate, file: true},
-	ClickHouse: {template: clickhouseTemplate},
-	MongoDB:    {template: clickhouseTemplate + mongodbSection, anonymous: true},
+	ClickHouse: {template: serverTemplate},
+	MongoDB:    {template: serverTemplate + mongodbSection, anonymous: true},
 	Cassandra:  {template: cassandraTemplate, anonymous: true},
 	ScyllaDB:   {template: cassandraTemplate, anonymous: true},
+	Vertica:    {template: serverTemplate},
 }
 
 // Advanced creates the engine's TOML template on first use and returns its path.

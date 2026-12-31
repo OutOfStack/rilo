@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language'
 import { Cassandra, SQLite, keywordCompletionSource } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { ClickHouse } from './clickhouse.ts'
+import { Vertica, reserved as verticaWords } from './vertica.ts'
 import type { EditorState } from '@codemirror/state'
 import type { engine } from './api'
 
@@ -37,6 +38,13 @@ const reservedCQL = new Set(
   revoke schema select set table to token truncate unlogged unset update use using view where
   with`.split(/\s+/),
 )
+
+// The other dialects use reserved.
+const reservedIn = new Map([
+  [ClickHouse, reservedClickHouse],
+  [Cassandra, reservedCQL],
+  [Vertica, new Set([...reserved, ...verticaWords])],
+])
 
 /** Quotes a name, whether it needs it or not, or a string with the mark '. ClickHouse reads backslashes in it as escapes. */
 export const quote = (name: string, clickhouse = false, mark = '"') =>
@@ -74,9 +82,10 @@ function build(all: engine.Relation[], defaultSchema: string, dialect: SQLDialec
   const clickhouse = dialect === ClickHouse
   // CQL has no aliases, and a dot follows only a keyspace.
   const cql = dialect === Cassandra
-  const words = clickhouse ? reservedClickHouse : cql ? reservedCQL : reserved
-  // PostgreSQL and CQL fold unquoted names to lower case. SQLite ignores case. ClickHouse keeps it.
-  const fold = (name: string) => (dialect === SQLite ? name.toLowerCase() : name)
+  const words = reservedIn.get(dialect) ?? reserved
+  // PostgreSQL and CQL fold unquoted names to lower case. SQLite and Vertica ignore case. ClickHouse keeps it.
+  const fold = (name: string) =>
+    dialect === SQLite || dialect === Vertica ? name.toLowerCase() : name
   const written = (name: string) =>
     /^[a-z_][a-z_\d]*$/.test(clickhouse ? name.toLowerCase() : fold(name)) &&
     !(cql && name.startsWith('_')) &&
