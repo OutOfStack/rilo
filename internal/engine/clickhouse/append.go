@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	ch "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/outofstack/rilo/internal/engine"
 )
 
 // ClickHouse recommends 10,000 to 100,000 rows per INSERT. The server adds such a batch as one block.
@@ -59,7 +60,7 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 	}
 	for row, err := range rows {
 		if err != nil {
-			return added, partial(err, added)
+			return added, engine.Partial(err, added)
 		}
 		for i, v := range row {
 			if i > 0 {
@@ -86,10 +87,10 @@ func importError(ctx context.Context, err error, added int) error {
 	message := describe(ctx, err)
 	e, ok := errors.AsType[*ch.Exception](err)
 	if errors.Is(err, errStillRunning) {
-		return fmt.Errorf("%w. Later rows may have been added too. %w", partial(errors.New(message), added), errStillRunning) //nolint:err113 // Built from the cause.
+		return fmt.Errorf("%w. Later rows may have been added too. %w", engine.Partial(errors.New(message), added), errStillRunning) //nolint:err113 // Built from the cause.
 	}
 	if !ok {
-		return fmt.Errorf("%w. Later rows may have been added too", partial(errors.New(message), added)) //nolint:err113 // Built from the cause.
+		return fmt.Errorf("%w. Later rows may have been added too", engine.Partial(errors.New(message), added)) //nolint:err113 // Built from the cause.
 	}
 	if at := failedAt.FindStringSubmatch(e.Message); at != nil {
 		row, _ := strconv.Atoi(at[1])
@@ -100,12 +101,5 @@ func importError(ctx context.Context, err error, added int) error {
 		}
 		message = fmt.Sprintf("data row %d: %s", added+row, message)
 	}
-	return partial(errors.New(message), added) //nolint:err113 // The text comes from ClickHouse.
-}
-
-func partial(err error, added int) error {
-	if added == 0 {
-		return err
-	}
-	return fmt.Errorf("%w. The first %d rows were added", err, added)
+	return engine.Partial(errors.New(message), added) //nolint:err113 // The text comes from ClickHouse.
 }

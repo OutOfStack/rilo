@@ -40,13 +40,13 @@ To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) a
 
 - [main.go](main.go) embeds the frontend and wires the application into Wails.
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
-- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse), [mongodb](internal/engine/mongodb) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP. MongoDB uses the official [mongo-go-driver](https://github.com/mongodb/mongo-go-driver).
+- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse), [mongodb](internal/engine/mongodb), [cassandra](internal/engine/cassandra) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP. MongoDB uses the official [mongo-go-driver](https://github.com/mongodb/mongo-go-driver). Cassandra and ScyllaDB share the official [cassandra-gocql-driver](https://github.com/apache/cassandra-gocql-driver).
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
 ## Lint and test
 
-Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The PostgreSQL, ClickHouse and MongoDB integration tests are opt-in. The SQLite tests use temporary files and always run.
+Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The integration tests for database servers are opt-in. The SQLite tests use temporary files and always run.
 
 Before linting a clean checkout, run `make build` to install frontend dependencies and generate the embedded assets and Wails bindings.
 
@@ -57,9 +57,9 @@ make test
 make lint
 ```
 
-[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the PostgreSQL, ClickHouse and MongoDB integration tests and the UI tests.
+[CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the integration tests for database servers and the UI tests.
 
-On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse and MongoDB containers. That page also lists the cases to check by hand.
+On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse, MongoDB and Cassandra containers. That page also lists the cases to check by hand.
 
 The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run TestPostgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
 
@@ -74,6 +74,17 @@ The [MongoDB test](internal/app/mongodb_test.go) runs only with `RILO_TEST_MONGO
 ```sh
 podman run -d --rm --name rilo-mongodb -p 57017:27017 -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=rilo-disposable docker.io/library/mongo:9.0
 ```
+
+The [Cassandra test](internal/app/cassandra_test.go) runs on Cassandra with `RILO_TEST_CASSANDRA_PORT` and on ScyllaDB with `RILO_TEST_SCYLLADB_PORT`, each the port of a disposable server without TLS on loopback. Set `RILO_TEST_CASSANDRA_PASSWORD` and `RILO_TEST_SCYLLADB_PASSWORD` for the superuser `cassandra`. Cassandra needs materialized views turned on. Run `go test -count=1 -run Cassandra ./internal/app`. It creates and drops its own keyspaces and roles.
+
+```sh
+podman run -d --rm --name rilo-cassandra -p 59042:9042 -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M docker.io/library/cassandra:5.0 sh -c "sed -i 's/AllowAllAuthenticator/PasswordAuthenticator/; s/AllowAllAuthorizer/CassandraAuthorizer/; s/^materialized_views_enabled: false/materialized_views_enabled: true/' /etc/cassandra/cassandra.yaml && exec docker-entrypoint.sh cassandra -f"
+podman run -d --rm --name rilo-scylladb -p 59043:9042 docker.io/scylladb/scylla:2025.1 --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1 --authenticator PasswordAuthenticator --authorizer CassandraAuthorizer
+```
+
+Both start with the password `cassandra` after about a minute. ScyllaDB 2026.4 has no default user. Add `--auth-superuser-name` and `--auth-superuser-salted-password`.
+
+If the Activity test times out on Cassandra, the container cannot look up the name of your address. Add `--add-host client:<address>` with the address that the server sees.
 
 ## Checking desktop changes
 

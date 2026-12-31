@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language'
-import { SQLite, keywordCompletionSource } from '@codemirror/lang-sql'
+import { Cassandra, SQLite, keywordCompletionSource } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { ClickHouse } from './clickhouse.ts'
 import type { EditorState } from '@codemirror/state'
@@ -28,6 +28,15 @@ const reservedClickHouse = new Set([
     ' ',
   ),
 ])
+
+// The reserved words of Cassandra 5 and ScyllaDB 2026.
+const reservedCQL = new Set(
+  `add allow alter and apply asc authorize batch begin by columnfamily concurrency create default
+  delete desc describe drop entries execute from full grant if in index infinity insert into is
+  keyspace limit materialized modify nan norecursive not null of on or order primary rename replace
+  revoke schema select set table to token truncate unlogged unset update use using view where
+  with`.split(/\s+/),
+)
 
 /** Quotes a name, whether it needs it or not, or a string with the mark '. ClickHouse reads backslashes in it as escapes. */
 export const quote = (name: string, clickhouse = false, mark = '"') =>
@@ -63,11 +72,14 @@ export function relations(items: engine.Relation[], defaultSchema: string, diale
 function build(all: engine.Relation[], defaultSchema: string, dialect: SQLDialect): Source {
   const items = all.filter((o) => !(o.Kind in definitions))
   const clickhouse = dialect === ClickHouse
-  const words = clickhouse ? reservedClickHouse : reserved
-  // PostgreSQL folds unquoted names to lower case. SQLite ignores case. ClickHouse keeps it.
+  // CQL has no aliases, and a dot follows only a keyspace.
+  const cql = dialect === Cassandra
+  const words = clickhouse ? reservedClickHouse : cql ? reservedCQL : reserved
+  // PostgreSQL and CQL fold unquoted names to lower case. SQLite ignores case. ClickHouse keeps it.
   const fold = (name: string) => (dialect === SQLite ? name.toLowerCase() : name)
   const written = (name: string) =>
     /^[a-z_][a-z_\d]*$/.test(clickhouse ? name.toLowerCase() : fold(name)) &&
+    !(cql && name.startsWith('_')) &&
     !words.has(name.toLowerCase())
       ? name
       : quote(name, clickhouse)
@@ -150,7 +162,7 @@ function build(all: engine.Relation[], defaultSchema: string, dialect: SQLDialec
           const table = find((text(n).match(name) ?? []).map(parse))
           let next = n.nextSibling
           if (next && text(next).toLowerCase() === 'as') next = next.nextSibling
-          const key = next && named(next) && !text(next).includes('.') ? parse(text(next)) : ''
+          const key = !cql && next && named(next) && !text(next).includes('.') ? parse(text(next)) : ''
           const label = key || (table ? fold(table.Name) : '')
           if (table && !tables.has(label)) tables.set(label, table)
         }
@@ -178,7 +190,7 @@ function build(all: engine.Relation[], defaultSchema: string, dialect: SQLDialec
     const path = (prefix.match(name) ?? []).map(parse)
     let options: Option[]
     if (path.length) {
-      const table = (path.length === 1 && tables.get(path[0])) || find(path)
+      const table = cql ? undefined : (path.length === 1 && tables.get(path[0])) || find(path)
       const schema = path.length === 1 && schemas.get(path[0])
       options = [...(schema || []), ...(table ? columns(table) : [])]
       if (!options.length) return null

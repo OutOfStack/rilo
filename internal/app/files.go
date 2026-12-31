@@ -234,7 +234,7 @@ func safeCell(s string) string {
 // ChooseDatabaseFile asks for a SQLite file. A cancelled dialog returns an empty path.
 func (a *App) ChooseDatabaseFile() (string, error) { return a.dialogs.openDatabase() }
 
-// ImportCSV previews a local file and appends approved rows. ClickHouse adds them in batches, other engines in one transaction.
+// ImportCSV previews a local file and appends approved rows. ClickHouse and Cassandra add them without a transaction, other engines in one.
 func (a *App) ImportCSV(token string, obj engine.Relation) (string, error) {
 	if _, err := a.importTarget(token); err != nil {
 		return "", err

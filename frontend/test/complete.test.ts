@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EditorState } from '@codemirror/state'
-import { PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
+import { Cassandra, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
 import type { SQLDialect } from '@codemirror/lang-sql'
 import { ClickHouse, keyword } from '../src/clickhouse.ts'
 import { quote, relations } from '../src/complete.ts'
@@ -145,6 +145,32 @@ test('ClickHouse names keep their case and can stand in backticks', () => {
     assert.ok(!suggest(`SELECT i| FROM events ${text}`)!.includes(text.split(' ')[0].toLowerCase()))
   assert.equal(quote('it\\"s', true), '"it\\\\""s"')
   assert.equal(keyword('uint64', 'type').label, 'UInt64')
+})
+
+test('CQL has neither aliases nor names of a table before a column', () => {
+  const list = [
+    { Schema: 'public', Name: 'events', Kind: 'r', Columns: ['id', 'userId', '_ts', 'key', 'token'] },
+    { Schema: 'public', Name: 'default', Kind: 'r', Columns: [] },
+    { Schema: 'Shop', Name: 'orders', Kind: 'm', Columns: ['total'] },
+  ]
+  const suggest = (text: string) => inserts(text, Cassandra, list)
+  const names = ['"Shop"', '"Shop".orders', '"default"', 'events', 'public']
+  const fields = ['"_ts"', '"token"', '"userId"', 'id', 'key']
+  assert.deepEqual(suggest('SELECT * FROM e|'), names)
+  assert.deepEqual(suggest('SELECT * FROM "Shop".o|'), ['orders'])
+  assert.equal(suggest('SELECT * FROM shop.o|'), null)
+  for (const text of [
+    'SELECT i| FROM events',
+    'SELECT i| FROM PUBLIC.EVENTS PER PARTITION LIMIT 1',
+    'SELECT * FROM events WHERE i|',
+    'INSERT INTO events (i|',
+    'UPDATE events USING TTL 5 SET i|',
+    'BEGIN BATCH DELETE FROM events WHERE i|',
+  ])
+    assert.deepEqual(suggest(text), [...names, ...fields].sort(), text)
+  assert.equal(suggest('SELECT events.| FROM events'), null)
+  assert.equal(suggest('SELECT x.| FROM events x'), null)
+  assert.ok(suggest('SELECT "u|" FROM events')!.includes('"userId"'))
 })
 
 test('nothing is suggested in empty space, text or comments', () => {

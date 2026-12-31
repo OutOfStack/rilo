@@ -11,7 +11,7 @@ description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Pl
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse and MongoDB servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse, MongoDB and Cassandra servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -147,6 +147,18 @@ These start a container named `rilo-ui-test-mongodb` from `mongo:9.0`. To use an
 | MDB-03 | Create a collection, an index and a view in a script. Preview, export, open **Details**, generate a delete and type a command. | The objects appear by themselves. Documents keep 64-bit integers and field order. Only **JSON Lines** is offered for export and copying. The draft deletes nothing. Collections and fields are suggested. **Import CSV** is disabled. |
 | MDB-04 | In read-only mode run `insert` and an `aggregate` with `$out`. | Both are refused and nothing is written. |
 | MDB-05 | Run the second of two commands, a script with a duplicate key, a shell method and invalid text. Cancel a slow query. | The error names command 2 and the third does not run. The others explain the notation or name the line. **Statement cancelled.** |
+
+### Cassandra
+
+These start a container named `rilo-ui-test-cassandra` from `cassandra:5.0`, which takes about a minute. To use an existing server, set `RILO_TEST_CASSANDRA_PORT` to its port and `RILO_TEST_CASSANDRA_PASSWORD` to the password of `cassandra`. It needs materialized views turned on. The tests drop and recreate the `rilo_ui` keyspace. They are skipped when only `RILO_TEST_PORT` is set.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| CAS-01 | Choose **ScyllaDB**, then **Cassandra**. Test without a username, then with one. Connect, run the starter query and open **Activity** and **Database info**. | Port is 9042 and **Keyspace** `system` for both. The first test says that the server requires a username. Badge and footer show Cassandra. Activity lists Rilo's own connections. Database info lists keyspaces, nodes, roles and permissions. |
+| CAS-02 | Connect with a wrong password, a missing keyspace and TLS against a non-TLS server. | Each shows its own reason. Rilo stays disconnected. |
+| CAS-03 | Preview a table, copy a row as `INSERT`, open **Details**, generate and run DELETE, type a keyspace and a dot, then part of a column. Import 2 rows, one with an existing key, then a file with a bad number. | The draft names the whole key and running it asks for values. Tables and columns are suggested and `"Day"` is quoted. The question says that existing keys are replaced. The bad file names data row 2. |
+| CAS-04 | In read-only mode run `CREATE KEYSPACE`, a batch and `DESCRIBE`. | The first two are refused. The last one runs. |
+| CAS-05 | Run a script with `USE` and a batch, then one with a missing column, then `USE` with a missing keyspace. | The batch runs as one statement. The error names statement 2 and code 2200, and the third does not run. The keyspace of the tab stays. |
 
 ### Objects
 

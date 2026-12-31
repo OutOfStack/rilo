@@ -104,6 +104,7 @@ test('drafts that write match nothing', () => {
     Names: ['_id', 'name', 'unit price'],
     DDL: '{ "create": "it\\"s" }',
     Fields: [],
+    Keys: null,
     Columns: [],
     Constraints: [],
     Indexes: [],

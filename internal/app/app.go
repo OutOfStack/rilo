@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/outofstack/rilo/internal/engine"
+	"github.com/outofstack/rilo/internal/engine/cassandra"
 	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/engine/mongodb"
 	"github.com/outofstack/rilo/internal/engine/postgres"
@@ -70,11 +71,16 @@ type driver struct {
 	importNote string
 }
 
-const oneTransaction = "Empty fields are empty strings. The entire import is one transaction."
+const (
+	oneTransaction = "Empty fields are empty strings. The entire import is one transaction."
+	eachRow        = "The server converts them to the column types. Empty fields are empty strings in text columns and are skipped in others. A row with an existing key replaces its values. There is no transaction, so a failed import can leave some rows."
+)
 
 var drivers = map[string]driver{
-	"":              {connector(postgres.Connect), quoteName, oneTransaction},
-	profiles.SQLite: {connector(sqlite.Connect), quoteName, oneTransaction},
+	"":                 {connector(postgres.Connect), quoteName, oneTransaction},
+	profiles.SQLite:    {connector(sqlite.Connect), quoteName, oneTransaction},
+	profiles.Cassandra: {connector(cassandra.Connect), quoteName, eachRow},
+	profiles.ScyllaDB:  {connector(cassandra.Connect), quoteName, eachRow},
 	// Collections do not accept a CSV import.
 	profiles.MongoDB: {connector(mongodb.Connect), quoteName, ""},
 	profiles.ClickHouse: {

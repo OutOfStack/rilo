@@ -3,13 +3,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"iter"
 )
 
 // Conn is one database session. Callers must not use it concurrently.
 type Conn interface {
 	// Run executes statements in order and keeps up to limit rows of each result.
-	// ClickHouse, MongoDB and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
+	// ClickHouse, MongoDB, Cassandra and read-only PostgreSQL sessions need one statement per item. Otherwise an item can hold a whole script.
 	Run(ctx context.Context, statements []string, limit int) Outcome
 	Catalog(ctx context.Context) ([]Relation, error)
 	Details(ctx context.Context, obj Relation) (Details, error)
@@ -18,7 +19,7 @@ type Conn interface {
 	// Overview describes the database and its server, such as users, roles and extensions.
 	Overview(ctx context.Context) []Section
 	// Append inserts text rows and returns their number. Table and columns are quoted.
-	// It uses one transaction, except in ClickHouse.
+	// It uses one transaction, except in ClickHouse and Cassandra.
 	Append(ctx context.Context, table string, columns []string, rows iter.Seq2[[]string, error]) (int, error)
 	InTransaction() bool
 	Closed() bool
@@ -55,6 +56,7 @@ const (
 type Details struct {
 	Fields      []string
 	Names       []string
+	Keys        []string // The primary key, if every WHERE needs the whole of it. Otherwise empty.
 	Columns     []string
 	Constraints []string
 	Indexes     []string
@@ -115,6 +117,14 @@ func Sections(queries []Query, run func(sql string) Outcome) []Section {
 		}
 	}
 	return list
+}
+
+// Partial adds the number of rows that a failed import without a transaction left behind.
+func Partial(err error, added int) error {
+	if added == 0 {
+		return err
+	}
+	return fmt.Errorf("%w. The first %d rows were added", err, added)
 }
 
 const (
