@@ -2,7 +2,7 @@
 
 Rilo is a compact desktop database client for Windows and macOS. Browse a schema, write SQL, and inspect results in one window. The active database, optional environment label, and read-only status stay visible while you work.
 
-Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra**, **ScyllaDB** and **Vertica** servers and **SQLite** files.
+Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra**, **ScyllaDB**, **Vertica** and **Redis** servers and **SQLite** files.
 
 | Database | Supported | Tested with |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ Rilo works with **PostgreSQL**, **ClickHouse**, **MongoDB**, **Cassandra**, **Sc
 | Cassandra | 4.1 or newer | 4.1, 5.0 |
 | ScyllaDB | 2025.1 or newer | 2025.1, 2026.4 |
 | Vertica | 25.3 or newer | 25.3 |
+| Redis | 7.2 or newer | 7.2, 8.12 |
 | SQLite | SQLite 3 files | The SQLite version built into Rilo |
 
 Older servers may work but are not tested.
@@ -38,15 +39,15 @@ Drag the divider above **Results** to resize the grid, or focus it and use the u
 - **Run just the selection.** Highlight SQL and press `Ctrl+Enter` on Windows or `⌘ Return` on macOS. With nothing selected, Rilo marks and runs the statement at the cursor. The arrow beside **Run** previews the whole script.
 - **Find an object.** Press `Ctrl+P` or `⌘ P` to search by name. Tables, views (**V**), and materialized views (**MV**) appear together under each schema. Double-click to preview up to 50 rows.
 - **See functions, sequences, and types.** On PostgreSQL and Vertica, functions and sequences are grouped under each schema, and on PostgreSQL also types. Double-click one to read its definition.
-- **Inspect or change data.** Open **…** on a table to see columns, constraints, indexes, and triggers, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your user on PostgreSQL and Vertica, the running queries on ClickHouse and MongoDB, and the connected clients on Cassandra and ScyllaDB.
-- **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, keyspaces, nodes, roles, and permissions on Cassandra and ScyllaDB, nodes, users, roles, grants, and resource pools on Vertica, and file details on SQLite. It changes nothing.
+- **Inspect or change data.** Open **…** on a table to see columns, constraints, indexes, and triggers, generate DDL or DML drafts, or import CSV. Each query tab has its own database session. **Activity** shows the sessions visible to your user on PostgreSQL and Vertica, the running queries on ClickHouse and MongoDB, and the connected clients on Cassandra, ScyllaDB, and Redis.
+- **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, keyspaces, nodes, roles, and permissions on Cassandra and ScyllaDB, nodes, users, roles, grants, and resource pools on Vertica, databases, users, and modules on Redis, and file details on SQLite. It changes nothing.
 - **Copy from the results.** Right-click a cell to copy its value, or its row as CSV, JSON Lines, or `INSERT`. Click row numbers to select several rows. Double-click a cell to see a long value whole, with JSON spread over lines.
 - **Keep your queries.** Double-click a tab to rename it. Closing a tab keeps its SQL. The clock beside **+** lists closed tabs, so you can find, reopen, or delete them.
 - **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. If there were more rows, **Export all rows** runs the query again and writes every row to the file.
 
 ## Connections
 
-Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. Drag entries to reorder them, or right-click one to edit, duplicate, or delete it. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, **CA** Cassandra, **SC** ScyllaDB, **VE** Vertica, and **SL** SQLite. A filled badge is connected and an outlined one is not.
+Rilo starts disconnected. **Databases** lists saved connections across hosts above the object tree. Click **+** to add one, or choose an entry to connect. The highlight follows the selected tab. Drag entries to reorder them, or right-click one to edit, duplicate, or delete it. **PG** marks PostgreSQL, **CH** ClickHouse, **MO** MongoDB, **CA** Cassandra, **SC** ScyllaDB, **VE** Vertica, **RE** Redis, and **SL** SQLite. A filled badge is connected and an outlined one is not.
 
 Open several databases and switch between their tabs without reconnecting. Each tab keeps its SQL, results, and transaction on its own database, and shows the engine and the environment, or the host if none is set. Click the selected connection and choose **Disconnect** to end its sessions while keeping its tabs editable.
 
@@ -54,13 +55,13 @@ Rilo follows the light or dark theme of your system. Choose one yourself under *
 
 By default, Rilo disconnects a database after 30 minutes without database activity. Set `idle_timeout_minutes` in **Edit advanced file** to change this or use `0` to disable it. In **Settings**, you can also turn on **Disconnect the previous database when connecting to another**. Existing connections stay open while queries or transactions are in progress.
 
-For a server, enter the host, port, database, and username. On Cassandra and ScyllaDB, the database is a keyspace. ClickHouse uses its HTTP port, usually 8443 with TLS or 8123 without. A MongoDB, Cassandra, or ScyllaDB server without access control needs no username. For SQLite, choose an existing database file. It needs no password. Encrypted files are not supported. **Alias** and **Environment** are optional. A blank alias follows the connection details, for example `Test · inventory @ db.example.com` or `inventory @ db.example.com`. Use **Test connection** before **Save & connect**.
+For a server, enter the host, port, database, and username. On Cassandra and ScyllaDB, the database is a keyspace. On Redis, it is a number, such as `0` or `db0`. ClickHouse uses its HTTP port, usually 8443 with TLS or 8123 without. A MongoDB, Cassandra, or ScyllaDB server without access control needs no username. On Redis, a password without a username signs in as the user `default`. For SQLite, choose an existing database file. It needs no password. Encrypted files are not supported. **Alias** and **Environment** are optional. A blank alias follows the connection details, for example `Test · inventory @ db.example.com` or `inventory @ db.example.com`. Use **Test connection** before **Save & connect**.
 
 **Use TLS** is on by default to encrypt traffic and verify the server. You can turn it off for any host or environment. This leaves traffic unencrypted. Changing TLS requires re-entering any remembered password.
 
 **Read-only mode** is on by default. Choosing **Prod** turns it on again, and you can turn it off for any connection. It blocks writes and imports. Use a restricted database role to enforce permissions.
 
-Saved passwords go in the operating system’s credential vault. **Edit advanced file** opens a per-connection TOML file for timeouts, custom certificates for servers, PostgreSQL search paths, the MongoDB authentication database and replica set, and the consistency level of Cassandra and ScyllaDB.
+Saved passwords go in the operating system’s credential vault. **Edit advanced file** opens a per-connection TOML file for timeouts, custom certificates for servers, PostgreSQL search paths, the MongoDB authentication database and replica set, the consistency level of Cassandra and ScyllaDB, and the keys to list on Redis.
 
 ClickHouse has no transactions in Rilo. Every statement is final, and a CSV import that fails can leave the rows of earlier batches.
 
@@ -83,6 +84,16 @@ Every statement is final. **Cancel** stops waiting, but the server may still app
 The editor suggests schemas, tables, and columns, and quotes the names that need it. **Details** shows projections in place of indexes. `COPY` can read files on the server, but not files on your computer. Use **Import CSV** for those.
 
 Statements outside a transaction are saved at once. Inside one, `CREATE`, `ALTER`, `DROP`, and `TRUNCATE` save everything before them, even if they fail.
+
+## Redis
+
+Write one command per line, as in `redis-cli`. A text in quotes can span lines, and a line that starts with `#` is a comment. The editor suggests commands, keys, and the fields of hashes.
+
+**Objects** lists up to 10,000 keys with their types, grouped by the text before the first colon. To choose which keys, set `key_pattern` in **Edit advanced file**. Double-click a key to see its value, or up to 50 parts of a larger one. Rilo reads key names, types, and field names for the list, but no values.
+
+`MULTI` shows **Commit** and **Rollback**, which send `EXEC` and `DISCARD`. Outside it, every command is final. **Read-only mode** allows only commands that read, and no scripts. **Cancel** stops waiting, but the server may still apply a write. Importing CSV is not available.
+
+Rilo connects only to the node you enter. In a cluster, it shows and reads only the keys of that node.
 
 ## SQL autosave
 

@@ -32,7 +32,7 @@ export const suggest =
 export function catalog(
   connection: app.Connection | undefined,
   guard: boolean,
-  { qualified, preview: previewOf, drafts, generate, indexes = 'Indexes' }: Engine,
+  { qualified, preview: previewOf, drafts, generate, headings, listed, keys }: Engine,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
   actions.hidePopover()
@@ -60,6 +60,8 @@ export function catalog(
         '<div class="empty">' +
         (token ? 'No matching objects' : 'Connect to browse schemas.') +
         '</div>'
+    if (listed && items.length >= listed[0])
+      tree.innerHTML = '<div class="empty">' + listed[1] + '</div>'
     /** Adds a heading with its objects and returns whether it is open. */
     function group(key: string, label: string, objects: engine.Relation[], style = 'schema') {
       const open = expanded.has(key) || !!search
@@ -80,7 +82,7 @@ export function catalog(
         const type = o.Kind === 'v' ? 'V' : o.Kind === 'm' ? 'MV' : ''
         const row = document.createElement('div')
         row.className = defined(o) ? 'item nested' : 'item'
-        row.innerHTML = `<button class="object ${type}">${icon(type || (defined(o) ? 'code' : 'table'))}<span>${h(o.Name)}</span><small>${type}</small></button><button class="more" aria-label="Actions for ${h(o.Name)}">•••</button>`
+        row.innerHTML = `<button class="object ${type}">${icon(type || (defined(o) ? 'code' : keys ? 'key' : 'table'))}<span>${h(o.Name)}</span><small>${keys ? h(o.Kind) : type}</small></button><button class="more" aria-label="Actions for ${h(o.Name)}">•••</button>`
         const [el, more] = row.querySelectorAll('button')
         el.title = titleOf(o)
         el.setAttribute('aria-label', o.Name + ', ' + kindOf(o))
@@ -200,11 +202,12 @@ export function catalog(
     show(
       name,
       [
-        ['Columns', d.Columns],
-        ['Constraints', d.Constraints],
-        [indexes, d.Indexes],
+        [headings?.Columns ?? 'Columns', d.Columns],
+        [headings?.Constraints ?? 'Constraints', d.Constraints],
+        [headings?.Indexes ?? 'Indexes', d.Indexes],
         ...(d.Triggers ? [['Triggers', d.Triggers]] : []),
       ]
+        .filter(([label]) => label)
         .map(
           ([label, lines]) =>
             `<h3>${label}</h3><pre>${h((lines as string[] | null)?.join('\n') || 'None')}</pre>`,

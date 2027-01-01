@@ -1421,6 +1421,199 @@ CREATE MATERIALIZED VIEW names AS SELECT name, id, "Day" FROM items
   })
 })
 
+test.describe('Redis', () => {
+  test.skip(
+    !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_REDIS_PORT,
+    'Needs a Redis server',
+  )
+
+  async function form(page: Page, server: Server) {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('Redis')
+    // Rilo draws the form again for the engine.
+    await expect(editor.getByLabel('Port')).toHaveValue('6379')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(server.port))
+    await editor.getByLabel('Database').fill('15')
+    await editor.locator('#password').fill(server.password)
+    await editor.getByLabel('Use TLS').uncheck()
+    return editor
+  }
+  async function open(page: Page, server: Server, readOnly = false) {
+    await form(page, server)
+    await save(page, 'Redis', readOnly)
+  }
+  /** Empties database 15 and adds three keys. */
+  async function seedRedis(page: Page) {
+    await script(
+      page,
+      `FLUSHDB
+# It's a comment; the next text spans two lines.
+SET note "bolt;
+nut"
+HSET user:1 name ann "full name" "Ann Lee"
+RPUSH queue:jobs a b`,
+    )
+    await expect(alert(page)).toHaveCount(0)
+    await expect(page.locator('#sets option')).toHaveCount(4)
+  }
+
+  test('RED-01 needs no username, tests and connects', async ({ page, redis }) => {
+    await page.getByRole('button', { name: 'New connection', exact: true }).click()
+    const editor = dialog(page)
+    await editor.getByLabel('Engine').selectOption('Redis')
+    await expect(editor.getByLabel('Port')).toHaveValue('6379')
+    await expect(editor.getByLabel('Database')).toHaveValue('db0')
+    await editor.getByLabel('Host').fill('127.0.0.1')
+    await editor.getByLabel('Port').fill(String(redis.port))
+    await editor.getByLabel('Use TLS').uncheck()
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText('the server requires a password')
+    await editor.locator('#password').fill(redis.password)
+    await button(editor, 'Test connection').click()
+    await expect(feedback(page)).toHaveText(/^Connected · Redis \d+\.\S+ · db0 · \d+ ms$/)
+    await button(editor, 'Save & connect').click()
+    await expect(page.locator('#guard')).toHaveText('Read-only')
+    await expect(page.locator('#status')).toHaveText(/^Redis \d+\.\S+ · .+ · Unencrypted$/)
+    await expect(page.locator('#databases').getByLabel('Redis, connected')).toBeVisible()
+    await run(page)
+    await expect(page.locator('#grid')).toContainText('redis_version')
+    await button(page, 'Activity').click()
+    await expect(dialog(page)).toContainText('Clients connected to this server.')
+    await expect(dialog(page).getByRole('cell', { name: 'Rilo', exact: true })).not.toHaveCount(0)
+    await page.locator('#dismiss').click()
+    await button(page, 'Database info').click()
+    await expect(dialog(page).locator('h3')).toHaveText(['Server', 'Databases', 'Users', 'Modules'])
+  })
+
+  test('RED-02 a failed connection explains why', async ({ page, redis }) => {
+    const editor = await form(page, redis)
+    const connect = button(editor, 'Save & connect')
+    await editor.locator('#password').fill('wrong')
+    await connect.click()
+    await expect(feedback(page)).toContainText('authentication failed')
+    await editor.locator('#password').fill(redis.password)
+    await editor.getByLabel('Database').fill('cache')
+    await connect.click()
+    await expect(feedback(page)).toContainText('enter a database number, such as 0 or db0')
+    await editor.getByLabel('Database').fill('999')
+    await connect.click()
+    await expect(feedback(page)).toContainText('the server has no database with this number')
+    await editor.getByLabel('Use TLS').check()
+    await connect.click()
+    await expect(feedback(page)).toContainText('Check host, port and Use TLS')
+    await expect(page.locator('#status')).toHaveText('Disconnected')
+  })
+
+  test('RED-03 browses, suggests, generates and exports keys', async ({ page, rilo, redis }) => {
+    await open(page, redis)
+    await seedRedis(page)
+    for (const prefix of [/^queue:/, /^user:/])
+      await page.locator('#tree').getByRole('button', { name: prefix }).click()
+    await expect(page.locator('#tree .object')).toHaveText([
+      'notestring',
+      'queue:jobslist',
+      'user:1hash',
+    ])
+    await page.getByRole('button', { name: 'note, string' }).dblclick()
+    await expect(page.locator('#count')).toHaveText(/^1 rows · /)
+    expect(await rows(page)).toEqual([['bolt;\nnut']])
+    await page.getByRole('button', { name: 'user:1, hash' }).dblclick()
+    await expect(page.locator('#count')).toHaveText(/^2 rows · /)
+    expect(await rows(page)).toEqual([
+      ['name', 'ann'],
+      ['full name', 'Ann Lee'],
+    ])
+    await page.locator('#grid tbody td').nth(1).click({ button: 'right' })
+    await expect(button(page.locator('#cellMenu'), 'Copy row as INSERT')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.locator('#exportData').click()
+    const file = join(rilo.dir, 'user.csv')
+    rilo.pick(file)
+    await button(dialog(page), 'CSV').click()
+    await expect(() =>
+      expect(readFileSync(file, 'utf8')).toBe('field,value\nname,ann\nfull name,Ann Lee\n'),
+    ).toPass()
+
+    await button(page, 'Actions for user:1').click()
+    await expect(button(page, 'Import CSV…')).toBeDisabled()
+    await button(page, 'Details…').click()
+    await expect(dialog(page).locator('h3')).toHaveText(['Fields', 'Properties'])
+    for (const text of ['full name', 'Type: hash', 'Expires: never', 'Length: 2'])
+      await expect(dialog(page)).toContainText(text)
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Actions for user:1').click()
+    await button(page, 'Generate command…').click()
+    await button(dialog(page), 'DEL').click()
+    await expect(page.locator('.cm-content')).toContainText('# DEL user:1')
+
+    const suggestions = page.locator('.cm-tooltip-autocomplete li')
+    await write(page, 'h')
+    await page.keyboard.type('ge')
+    await expect(suggestions).toContainText(['HGET', 'HGETALL'])
+    await page.keyboard.type('t us')
+    await expect(suggestions).toHaveText(['user:1hash'])
+    await accept(page, suggestions)
+    await page.keyboard.type(' fu')
+    await expect(suggestions).toHaveText(['full nameuser:1'])
+    await accept(page, suggestions)
+    await expect(page.locator('.cm-content')).toHaveText('hget user:1 "full name"')
+    await run(page)
+    expect(await rows(page)).toEqual([['Ann Lee']])
+  })
+
+  test('RED-04 read-only mode refuses writes and scripts', async ({ page, redis }) => {
+    await open(page, redis, true)
+    for (const command of ['SET refused 1', 'EVAL_RO "return 1" 0', 'CONFIG SET maxmemory 0']) {
+      await run(page, command)
+      await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    }
+    await run(page, 'EXISTS refused')
+    expect(await rows(page)).toEqual([['0']])
+  })
+
+  test('RED-05 runs the command at the cursor, commits, reports errors and cancels', async ({
+    page,
+    redis,
+  }) => {
+    await open(page, redis)
+    await seedRedis(page)
+    await write(page, 'PING\nGET note')
+    await run(page)
+    await expect(page.locator('#source')).toHaveText('L2')
+    expect(await rows(page)).toEqual([['bolt;\nnut']])
+    await script(page, 'PING\nLPUSH note 1\nDEL note')
+    await expect(alert(page)).toHaveText(/^Command 2: WRONGTYPE .+ Earlier commands ran\.$/)
+    await run(page, 'GET "note"s')
+    await expect(alert(page)).toContainText('A quote is not closed')
+    await run(page, 'MONITOR')
+    await expect(alert(page)).toContainText('This command does not work in Rilo')
+
+    await run(page, 'MULTI')
+    await run(page, 'SET note new')
+    await expect(page.locator('#grid')).toContainText('QUEUED')
+    await button(page, 'Rollback').click()
+    await expect(page.locator('#commit')).toBeHidden()
+    await run(page, 'GET note')
+    expect(await rows(page)).toEqual([['bolt;\nnut']])
+    await script(page, 'MULTI\nSET note new')
+    await button(page, 'Commit').click()
+    await expect(page.locator('#commit')).toBeHidden()
+    await run(page, 'GET note')
+    expect(await rows(page)).toEqual([['new']])
+
+    await write(page, 'BLPOP nothing 0')
+    await page.locator('#run').click()
+    await button(page, 'Cancel').click()
+    await expect(alert(page)).toHaveText(
+      'Statement cancelled. The server may still apply the command.',
+    )
+    await run(page, 'EXISTS note')
+    expect(await rows(page)).toEqual([['1']])
+  })
+})
+
 test.describe('Vertica', () => {
   test.skip(
     !!process.env.RILO_TEST_PORT && !process.env.RILO_TEST_VERTICA_PORT,

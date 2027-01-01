@@ -227,6 +227,27 @@ func Test_Cassandra(t *testing.T) {
 	}
 }
 
+func Test_Redis(t *testing.T) {
+	t.Parallel()
+	s := profiles.Store{Dir: t.TempDir()}
+	p := profile()
+	p.Engine, p.Username = profiles.Redis, ""
+	for database, valid := range map[string]bool{"0": true, "db12": true, "": false, "cache": false, "-1": false} {
+		p.Database = database
+		if err := p.Validate(); (err == nil) != valid {
+			t.Fatalf("database %q: %v", database, err)
+		}
+	}
+	p.Database = "db0"
+	if _, err := s.Advanced(p.ID, p.Engine); err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.Resolve(p, "")
+	if err != nil || target.Redis.KeyPattern != "*" {
+		t.Fatalf("wrong defaults: %+v %v", target.Redis, err)
+	}
+}
+
 func Test_Move(t *testing.T) {
 	t.Parallel()
 	s := profiles.Store{Dir: t.TempDir()}

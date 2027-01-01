@@ -234,6 +234,24 @@ func Test_MongoDB_ExportAll(t *testing.T) {
 	})
 }
 
+func Test_Redis_ExportAll(t *testing.T) {
+	t.Parallel()
+	a, p, password, dir := redisApp(t, "9")
+	shortLimit(t, dir, p)
+	w, err := a.Connect(p, password, "")
+	require.NoError(t, err)
+	checkExport(t, exportCase{
+		a: a, token: w.Token, dir: t.TempDir(), format: "csv", count: 25_000,
+		setup:  []string{`EVAL "for i = 1, 25000 do redis.call('RPUSH', KEYS[1], i) end" 1 numbers`},
+		query:  "LRANGE numbers 0 -1",
+		line:   "%d",
+		write:  "RPUSH items 1",
+		intact: "LRANGE items 0 -1",
+		after:  "RPUSH items 2",
+		slow:   "XREAD BLOCK 0 STREAMS log $",
+	})
+}
+
 func Test_Cassandra_ExportAll(t *testing.T) {
 	t.Parallel()
 	for _, kind := range cassandraKinds {

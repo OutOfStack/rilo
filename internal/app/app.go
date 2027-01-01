@@ -15,6 +15,7 @@ import (
 	"github.com/outofstack/rilo/internal/engine/clickhouse"
 	"github.com/outofstack/rilo/internal/engine/mongodb"
 	"github.com/outofstack/rilo/internal/engine/postgres"
+	"github.com/outofstack/rilo/internal/engine/redis"
 	"github.com/outofstack/rilo/internal/engine/sqlite"
 	"github.com/outofstack/rilo/internal/engine/vertica"
 	"github.com/outofstack/rilo/internal/profiles"
@@ -84,8 +85,9 @@ var drivers = map[string]driver{
 	profiles.Vertica:   {connector(vertica.Connect), quoteName, oneTransaction},
 	profiles.Cassandra: {connector(cassandra.Connect), quoteName, eachRow},
 	profiles.ScyllaDB:  {connector(cassandra.Connect), quoteName, eachRow},
-	// Collections do not accept a CSV import.
+	// Collections and keys do not accept a CSV import.
 	profiles.MongoDB: {connector(mongodb.Connect), quoteName, ""},
+	profiles.Redis:   {connector(redis.Connect), quoteName, ""},
 	profiles.ClickHouse: {
 		connector(clickhouse.Connect), clickhouse.Quote,
 		"ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches.",
