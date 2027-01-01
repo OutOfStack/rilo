@@ -1,6 +1,6 @@
 import { StreamLanguage } from '@codemirror/language'
 import type { engine } from './api'
-import { kindOf } from './complete.ts'
+import { kindOf, replaced } from './complete.ts'
 import type { Source } from './complete.ts'
 import type { Scan } from './scope.ts'
 
@@ -199,8 +199,6 @@ export function suggest(items: engine.Relation[]): Source {
     else if (mark && ['key', 'hint', 'path', '$unset'].includes(key)) options = [...fields.values()]
     else return null
     if (!options.length) return null
-    // The editor adds the closing quote by itself.
-    const end = mark && doc[pos] === mark ? pos + 1 : pos
     const quote = (name: string) =>
       mark === "'"
         ? "'" +
@@ -208,16 +206,11 @@ export function suggest(items: engine.Relation[]): Source {
           "'"
         : JSON.stringify(name)
     return {
-      from: pos - partial.length,
-      to: end,
+      ...replaced(doc, pos, partial, /^[\w$]*$/),
       options: options.map((o) => {
         const text = mark || !atKey ? quote(o.label) : bare(o.label)
         return mark ? { ...o, label: text, displayLabel: o.label } : { ...o, apply: text }
       }),
-      // CodeMirror would look for both quotes of an empty text in the names.
-      ...(mark && !word
-        ? { filter: false }
-        : { validFor: !mark ? /^[\w$]*$/ : mark === '"' ? /^"[^"]*"?$/ : /^'[^']*'?$/ }),
     }
   }
 }

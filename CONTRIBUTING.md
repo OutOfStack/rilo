@@ -40,7 +40,7 @@ To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) a
 
 - [main.go](main.go) embeds the frontend and wires the application into Wails.
 - [internal/app](internal/app) owns the Wails methods, query sessions, native dialogs, and file transfers.
-- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse), [mongodb](internal/engine/mongodb), [cassandra](internal/engine/cassandra), [vertica](internal/engine/vertica) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP. MongoDB uses the official [mongo-go-driver](https://github.com/mongodb/mongo-go-driver). Cassandra and ScyllaDB share the official [cassandra-gocql-driver](https://github.com/apache/cassandra-gocql-driver). Vertica uses only the message package of the official [vertica-sql-go](https://github.com/vertica/vertica-sql-go), because the driver itself rounds `NUMERIC` values and reads whole results into memory.
+- [internal/engine](internal/engine/engine.go) defines the session interface and result types. [postgres](internal/engine/postgres), [clickhouse](internal/engine/clickhouse), [mongodb](internal/engine/mongodb), [cassandra](internal/engine/cassandra), [vertica](internal/engine/vertica), [redis](internal/engine/redis) and [sqlite](internal/engine/sqlite) implement connections, execution, catalog queries, and CSV appends. SQLite runs as WebAssembly compiled to Go, so it needs no C compiler. ClickHouse uses the official [clickhouse-go](https://github.com/ClickHouse/clickhouse-go) driver over HTTP. MongoDB uses the official [mongo-go-driver](https://github.com/mongodb/mongo-go-driver). Cassandra and ScyllaDB share the official [cassandra-gocql-driver](https://github.com/apache/cassandra-gocql-driver). Vertica uses only the message package of the official [vertica-sql-go](https://github.com/vertica/vertica-sql-go), because the driver itself rounds `NUMERIC` values and reads whole results into memory. Redis has its own small RESP3 client, because [go-redis](https://github.com/redis/go-redis) loses the order of map replies, reads whole replies into memory and does not stop a blocked read on cancel.
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
@@ -59,7 +59,7 @@ make lint
 
 [CI](.github/workflows/ci.yml) builds, tests, lints, and installs Rilo on Windows for pull requests and pushes to `main`. It skips the integration tests for database servers and the UI tests.
 
-On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse, MongoDB, Cassandra and Vertica containers. That page also lists the cases to check by hand.
+On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse, MongoDB, Cassandra, Vertica and Redis containers. That page also lists the cases to check by hand.
 
 The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run Postgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
 
@@ -87,6 +87,12 @@ Both start with the password `cassandra` after about a minute. ScyllaDB 2026.4 h
 If the Activity test times out on Cassandra, the container cannot look up the name of your address. Add `--add-host client:<address>` with the address that the server sees.
 
 The [Vertica test](internal/app/vertica_test.go) runs only with `RILO_TEST_VERTICA_PORT` set to the port of a disposable server without TLS on loopback. It needs a database named `rilo`. Set `RILO_TEST_VERTICA_PASSWORD` for the user `dbadmin`. Run `go test -count=1 -parallel 3 -run Vertica ./internal/app`. It creates and drops its own schemas and user, and turns TLS on and off. The `vertica` image in [app.ts](frontend/e2e/app.ts) shows how to start one. Its use is subject to the license of Vertica Community Edition.
+
+The [Redis test](internal/app/redis_test.go) runs only with `RILO_TEST_REDIS_PORT` set to the port of a disposable server without TLS on loopback. Set `RILO_TEST_REDIS_PASSWORD` for the user `default`. Run `go test -count=1 -run Redis ./internal/app ./internal/engine/redis`. It empties the databases 1 to 9 and creates and drops its own user.
+
+```sh
+podman run -d --rm --name rilo-redis -p 56379:6379 docker.io/library/redis:8-alpine redis-server --requirepass rilo-disposable
+```
 
 ## Checking desktop changes
 

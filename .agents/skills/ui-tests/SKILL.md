@@ -11,7 +11,7 @@ description: Run Rilo's manual UI cases (MAN-*) on the real desktop, the ones Pl
 
 If a case fails, find the cause before changing its expectation. A case that fails only sometimes is still a failure.
 
-Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse, MongoDB, Cassandra and Vertica servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
+Playwright drives the real Go backend and the built frontend against real PostgreSQL, ClickHouse, MongoDB, Cassandra, Vertica and Redis servers. The cases below are automated in [rilo.spec.ts](../../../frontend/e2e/rilo.spec.ts). Native dialogs are out of Playwright's reach. The test build answers file and folder dialogs with a path from the test, and everything after the dialog is real. A [short list](#manual-cases) for the dialogs themselves is run by hand or by an agent that can control the desktop.
 
 ## Run
 
@@ -172,6 +172,18 @@ These start a container named `rilo-ui-test-vertica` from `opentext/vertica-k8s:
 | VER-03 | Preview a table, copy a row as `INSERT`, open **Details**, generate and run UPDATE, type a schema and a dot, then part of a column. Import 2 rows, then a file with a bad number. | Details has **Projections**. Running the draft asks for values. Tables and columns are suggested and `"number"` is quoted. The bad file names data row 2 and adds nothing. |
 | VER-04 | In read-only mode run `CREATE SCHEMA`, `SELECT … INTO TABLE` and `WITH`. | The first two are refused. The last one runs. |
 | VER-05 | Run a script that fails in a transaction and roll back. Run `COPY … FROM LOCAL`. Cancel a slow query. Run `TRUNCATE` in a transaction. | The error names statement 3, and **Commit** and **Rollback** stay. The rows are back. Rilo does not send the file. **Statement cancelled.** `TRUNCATE` ends the transaction, so **Commit** disappears. |
+
+### Redis
+
+These start a container named `rilo-ui-test-redis` from `redis:8-alpine`. To use an existing server, set `RILO_TEST_REDIS_PORT` to its port and `RILO_TEST_REDIS_PASSWORD` to the password of the user `default`. The tests empty database 15. They are skipped when only `RILO_TEST_PORT` is set.
+
+| ID | Steps | Expected |
+| --- | --- | --- |
+| RED-01 | Choose **Redis**. Test without a password, then with one. Connect, run the starter command and open **Activity** and **Database info**. | Port is 6379 and database `db0`. The first test says that the server requires a password. Badge and footer show Redis. Activity lists Rilo's own connections. Database info lists the server, databases, users and modules. |
+| RED-02 | Connect with a wrong password, a database that is no number, one that does not exist, and TLS against a non-TLS server. | Each shows its own reason. Rilo stays disconnected. |
+| RED-03 | Add keys in a script. Preview a text and a hash, export, open **Details**, generate a delete and type a command with a key and a field. | The keys appear by themselves with their types, grouped by prefix. The hash shows field and value. There is no copy as `INSERT`. **Import CSV** is disabled. The draft is a comment. Commands, keys and fields are suggested, and a field with a space is quoted. |
+| RED-04 | In read-only mode run `SET`, `EVAL_RO` and `CONFIG SET`. | All are refused and nothing is written. |
+| RED-05 | Run the second of two commands, a script with a wrong type, an unfinished text and `MONITOR`. Roll back and commit a `MULTI`. Cancel `BLPOP`. | The error names command 2 and the third does not run. The others explain the reason. Only the commit changes the value. The message says that the command was cancelled and may still be applied. |
 
 ### Objects
 

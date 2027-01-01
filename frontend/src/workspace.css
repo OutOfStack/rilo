@@ -255,6 +255,9 @@ header {
   display: flex;
   align-items: center;
   min-width: 0;
+  /* Redis can list 10,000 keys. Rows out of view skip layout and paint. */
+  content-visibility: auto;
+  contain-intrinsic-height: 27px;
 }
 #tree .item[aria-current='true'] {
   background: var(--selected);

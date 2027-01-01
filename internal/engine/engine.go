@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"strings"
 )
 
 // Conn is one database session. Callers must not use it concurrently.
@@ -38,7 +39,8 @@ type Info struct {
 }
 
 // Relation identifies a catalog object. Kind is r (table), p (partitioned table), v (view),
-// m (materialized view), f (foreign table) or c (MongoDB collection). It is empty for a schema without objects.
+// m (materialized view), f (foreign table), c (MongoDB collection) or the type of a Redis key, such as hash.
+// It is empty for a schema without objects.
 // The Kind constants mark objects without rows. The name of a function includes its arguments.
 type Relation struct {
 	Schema, Name, Kind string
@@ -118,6 +120,33 @@ func Sections(queries []Query, run func(sql string) Outcome) []Section {
 		}
 	}
 	return list
+}
+
+// Table turns rows of text into a result. Columns are separated by commas.
+func Table(columns string, rows [][]string) Result {
+	r := Result{Rows: [][]*string{}}
+	for name := range strings.SplitSeq(columns, ",") {
+		r.Columns = append(r.Columns, Column{Name: name})
+	}
+	preview := NewPreview(500)
+	for _, row := range rows {
+		cells := make([]*string, len(row))
+		for i := range row {
+			cells[i] = &row[i]
+		}
+		if !preview.Keep(&r, cells) {
+			break
+		}
+	}
+	return r
+}
+
+// Sentence starts a message with a capital letter and ends it with a period.
+func Sentence(s string) string {
+	if s == "" {
+		return "Unknown error."
+	}
+	return strings.ToUpper(s[:1]) + strings.TrimSuffix(s[1:], ".") + "."
 }
 
 // Partial adds the number of rows that a failed import without a transaction left behind.

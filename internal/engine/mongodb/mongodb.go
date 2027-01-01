@@ -243,7 +243,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, 
 		}
 		command, err := parse(statement)
 		if err != nil {
-			out.Error = where + sentence(err.Error()) + earlier
+			out.Error = where + engine.Sentence(err.Error()) + earlier
 			return out
 		}
 		write := writes(command)
@@ -253,7 +253,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, 
 		}
 		// The driver could still send a command that is cancelled beforehand, see withoutDeadline.
 		if ctx.Err() != nil {
-			out.Error = where + sentence(describe(ctx, ctx.Err())) + earlier
+			out.Error = where + engine.Sentence(describe(ctx, ctx.Err())) + earlier
 			return out
 		}
 		result, err := c.run(ctx, command, sink)
@@ -261,7 +261,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, 
 			out.Add(result)
 		}
 		if err != nil {
-			out.Error = where + sentence(describe(ctx, err))
+			out.Error = where + engine.Sentence(describe(ctx, err))
 			if ctx.Err() != nil && write {
 				out.Error += " MongoDB keeps the changes it already made."
 				if errors.Is(err, errStillRunning) {
@@ -462,7 +462,7 @@ func (c *Conn) Activity(ctx context.Context) (out engine.Outcome) {
 		list, err = c.documents(ctx, admin, prepare(commandOwnRunning))
 	}
 	if err != nil {
-		out.Error = sentence(describe(ctx, err))
+		out.Error = engine.Sentence(describe(ctx, err))
 		return out
 	}
 	r := engine.Result{Rows: [][]*string{}}
@@ -535,8 +535,4 @@ func describeWrite(e mongo.WriteException) string {
 		parts = append(parts, fmt.Sprintf("The write is stored but not confirmed as requested: %d · %s", w.Code, w.Message))
 	}
 	return strings.Join(parts, ". ")
-}
-
-func sentence(s string) string {
-	return strings.ToUpper(s[:1]) + strings.TrimSuffix(s[1:], ".") + "."
 }

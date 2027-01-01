@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -46,7 +47,10 @@ var (
 	errProfileNotFound  = errors.New("profile not found")
 	errInvalidTOML      = errors.New("invalid TOML")
 	errInvalidSettings  = errors.New("check for unknown or invalid settings")
+	errDatabaseNumber   = errors.New("enter a database number, such as 0 or db0")
 )
+
+var databaseNumber = regexp.MustCompile(`^(db)?\d{1,9}$`)
 
 const (
 	// SQLite is the Engine of a profile whose Database is the path of a SQLite file.
@@ -61,6 +65,8 @@ const (
 	ScyllaDB = "scylladb"
 	// Vertica is the Engine of a profile for a Vertica server.
 	Vertica = "vertica"
+	// Redis is the Engine of a profile whose Database is a number, such as 0 or db0. Its Username can be empty.
+	Redis = "redis"
 )
 
 // Profile holds connection settings that can be stored outside the credential vault.
@@ -97,6 +103,9 @@ type Options struct {
 	Cassandra struct {
 		Consistency string `toml:"consistency"`
 	} `toml:"cassandra"`
+	Redis struct {
+		KeyPattern string `toml:"key_pattern"`
+	} `toml:"redis"`
 }
 
 // Target is a resolved connection, including secrets. Keep it in the Go backend.
@@ -166,7 +175,13 @@ func (p Profile) Validate() error {
 		return errEngine
 	}
 	if !e.file {
-		return p.validateServer(e.anonymous)
+		if err := p.validateServer(e.anonymous); err != nil {
+			return err
+		}
+		if e.numbered && !databaseNumber.MatchString(p.Database) {
+			return errDatabaseNumber
+		}
+		return nil
 	}
 	if !filepath.IsAbs(p.Database) || strings.ContainsAny(p.Database, "\x00\n\r") {
 		return errDatabaseFile
@@ -285,11 +300,18 @@ const cassandraTemplate = serverTemplate + `
 consistency = "LOCAL_QUORUM"
 `
 
+const redisTemplate = serverTemplate + `
+[redis]
+# Objects lists the keys that match this pattern, for example "user:*".
+key_pattern = "*"
+`
+
 // engines holds what a profile needs to know about each value of Engine.
 var engines = map[string]struct {
 	template  string // The advanced file, which also holds the defaults.
 	file      bool   // Database is the path of a local file.
 	anonymous bool   // The server may have no access control, so Username can be empty.
+	numbered  bool   // Database is a number.
 }{
 	"":         {template: template},
 	SQLite:     {template: sqliteTemplate, file: true},
@@ -298,6 +320,7 @@ var engines = map[string]struct {
 	Cassandra:  {template: cassandraTemplate, anonymous: true},
 	ScyllaDB:   {template: cassandraTemplate, anonymous: true},
 	Vertica:    {template: serverTemplate},
+	Redis:      {template: redisTemplate, anonymous: true, numbered: true},
 }
 
 // Advanced creates the engine's TOML template on first use and returns its path.

@@ -57,16 +57,30 @@ export const definitions: Record<string, string> = {
   type: 'Types',
 }
 
-export const kindOf = (o: engine.Relation) =>
-  o.Kind === 'v'
-    ? 'view'
-    : o.Kind === 'm'
-      ? 'materialized view'
-      : o.Kind === 'c'
-        ? 'collection'
-        : o.Kind in definitions
-          ? o.Kind
-          : 'table'
+const kinds: Record<string, string> = {
+  r: 'table',
+  p: 'table',
+  f: 'table',
+  v: 'view',
+  m: 'materialized view',
+  c: 'collection',
+}
+/** The kind in words. Others, such as the type of a Redis key, already are. */
+export const kindOf = (o: engine.Relation) => kinds[o.Kind] ?? o.Kind
+
+/** What a suggestion replaces. Text that starts without a quote must match plain to stay valid. */
+export function replaced(doc: string, pos: number, partial: string, plain: RegExp) {
+  const mark = /^["']/.exec(partial)?.[0]
+  return {
+    from: pos - partial.length,
+    // The editor adds the closing quote by itself.
+    to: mark && doc[pos] === mark ? pos + 1 : pos,
+    // CodeMirror would look for both quotes of an empty text in the names.
+    ...(mark && partial.length === 1
+      ? { filter: false }
+      : { validFor: !mark ? plain : mark === '"' ? /^"[^"]*"?$/ : /^'[^']*'?$/ }),
+  }
+}
 
 const sources = new WeakMap<engine.Relation[], Source>()
 

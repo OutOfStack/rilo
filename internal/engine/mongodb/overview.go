@@ -59,22 +59,10 @@ func (c *Conn) Overview(ctx context.Context) []engine.Section {
 func section(ctx context.Context, name string, err error, columns string, rows [][]string) engine.Section {
 	s := engine.Section{Name: name}
 	if err != nil {
-		s.Error = sentence(describe(ctx, err))
+		s.Error = engine.Sentence(describe(ctx, err))
 		return s
 	}
-	for column := range strings.SplitSeq(columns, ",") {
-		s.Result.Columns = append(s.Result.Columns, engine.Column{Name: column})
-	}
-	preview := engine.NewPreview(500)
-	for _, row := range rows {
-		cells := make([]*string, len(row))
-		for i := range row {
-			cells[i] = &row[i]
-		}
-		if !preview.Keep(&s.Result, cells) {
-			break
-		}
-	}
+	s.Result = engine.Table(columns, rows)
 	return s
 }
 

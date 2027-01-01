@@ -117,6 +117,11 @@ const images = {
     ready: (ip: string) => ['cqlsh', '-u', 'cassandra', '-p', 'cassandra', ip, '-e', 'LIST ROLES'],
     pipe: bashPipe,
   },
+  redis: {
+    run: ['docker.io/library/redis:8-alpine', 'redis-server', '--requirepass', password],
+    port: '6379',
+    ready: (ip: string) => ['redis-cli', '-e', '-h', ip, '-a', password, 'PING'],
+  },
   vertica: {
     // The image has only the server. The database is created without Vertica's cluster tools.
     run: [
@@ -275,6 +280,7 @@ export const test = base.extend<
     clickhouse: Server
     mongodb: Server
     cassandra: Server
+    redis: Server
     vertica: Server
   }
 >({
@@ -288,6 +294,10 @@ export const test = base.extend<
   ],
   cassandra: [
     database('RILO_TEST_CASSANDRA', () => container('rilo-ui-test-cassandra', 'cassandra')),
+    { scope: 'worker', timeout: 180_000 },
+  ],
+  redis: [
+    database('RILO_TEST_REDIS', () => container('rilo-ui-test-redis', 'redis')),
     { scope: 'worker', timeout: 180_000 },
   ],
   vertica: [
