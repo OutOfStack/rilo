@@ -1,7 +1,8 @@
 // Exact execution scope: a non-blank selection as is, otherwise the statement at the caret.
 // The returned statement excludes its semicolon and any surrounding comments.
-// PostgreSQL triggers have no body.
+// These hold statements without quotes. PostgreSQL triggers have no body.
 const SQLITE_TRIGGER = /^(explain (query plan )?)?create (temp(orary)? )?trigger /i
+const VERTICA_FUNCTION = /^create (or replace )?function /i
 const COMMENT_MARK = /\/\*|\*\//g
 
 // Doubled quotes ('' and "") simply lex as two adjacent tokens, except in E strings.
@@ -57,13 +58,19 @@ export const scanSQL: Scan = (sql) => scan(sql, TOKEN)
 export const scanClickHouse: Scan = (sql) => scan(sql, CLICKHOUSE_TOKEN)
 
 export const scanCQL: Scan = (cql) => scan(cql, CQL_TOKEN, true)
+export const scanVertica: Scan = (sql) => scan(sql, TOKEN, false, VERTICA_FUNCTION)
 
-function* scan(sql: string, pattern: RegExp, cql = false): Generator<Statement> {
+function* scan(
+  sql: string,
+  pattern: RegExp,
+  cql = false,
+  body = SQLITE_TRIGGER,
+): Generator<Statement> {
   let pos = 0
   let start = -1
   let end = -1
   let parens = 0
-  let atomic = 0 // BEGIN ATOMIC ... END and SQLite trigger body nesting, including CASE ... END inside it
+  let atomic = 0 // BEGIN ATOMIC ... END and body nesting, including CASE ... END inside it
   let batch = false // BEGIN BATCH ... APPLY BATCH
   let previous = ''
   let head = '' // The first tokens of the statement without comments.
@@ -125,7 +132,7 @@ function* scan(sql: string, pattern: RegExp, cql = false): Generator<Statement> 
       if (keyword === 'case') atomic++
       else if (keyword === 'end') atomic--
     } else if (previous === 'begin' && keyword === 'atomic') atomic = 1
-    else if (keyword === 'begin' && SQLITE_TRIGGER.test(head)) atomic = 1
+    else if (keyword === 'begin' && !parens && body.test(head)) atomic = 1
     if (cql && keyword === 'batch' && CQL_BATCH.test(head)) batch = true
     else if (keyword === 'batch' && previous === 'apply') batch = false
     previous = keyword

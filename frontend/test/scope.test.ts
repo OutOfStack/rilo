@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { scanCQL, scanClickHouse, scope, split } from '../src/scope.ts'
+import { scanCQL, scanClickHouse, scanVertica, scope, split } from '../src/scope.ts'
 
 test('selection wins, even across statements. Blank selection never runs nearby SQL', () => {
   const sql = 'select  1; select 2'
@@ -17,6 +17,8 @@ test('statement boundaries follow quoting, comments and bodies', () => {
     'select 1 -- ;\n + 2',
     'create temp trigger t after insert on a begin select case when 1 then 2 end; select 3; end',
     'create table trigger (begin int)',
+    'create function f() returns int language sql begin atomic select 1; select 2; end',
+    'create function begin() returns int as $$ select 1; $$ language sql',
   ]) {
     const sql = 'select 0;\n' + q + '; delete from log'
     const range = scope(sql, 12, 12)!
@@ -35,6 +37,11 @@ test('SQLite trigger bodies stay whole', () => {
     const caret = q.indexOf('delete') + 1
     assert.deepEqual(scope(q + '; select 1', caret, caret), { from: 0, to: q.length })
   }
+})
+test('Vertica function bodies stay whole', () => {
+  const q =
+    'create or replace function f(begin int) return int as begin return case when 1 then 2 end; end'
+  assert.deepEqual(split(q + '; select 1', scanVertica), [q, 'select 1'])
 })
 test('ClickHouse text, names and comments follow its own rules', () => {
   for (const q of [

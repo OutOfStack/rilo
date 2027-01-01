@@ -454,6 +454,7 @@ func newProxy(t *testing.T, server string, config *tls.Config) *proxy {
 				for {
 					n, e := remote.Read(buffer)
 					if e != nil {
+						_ = client.Close()
 						return
 					}
 					for p.slow.Load() {

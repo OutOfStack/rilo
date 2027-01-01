@@ -32,7 +32,7 @@ export const suggest =
 export function catalog(
   connection: app.Connection | undefined,
   guard: boolean,
-  { qualified, preview: previewOf, drafts, generate }: Engine,
+  { qualified, preview: previewOf, drafts, generate, indexes = 'Indexes' }: Engine,
   newTab: (sql: string, title: string, run?: boolean) => void,
 ) {
   actions.hidePopover()
@@ -202,7 +202,7 @@ export function catalog(
       [
         ['Columns', d.Columns],
         ['Constraints', d.Constraints],
-        ['Indexes', d.Indexes],
+        [indexes, d.Indexes],
         ...(d.Triggers ? [['Triggers', d.Triggers]] : []),
       ]
         .map(
