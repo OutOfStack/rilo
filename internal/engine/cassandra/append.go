@@ -34,7 +34,7 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 	}
 	typeCtx, stop := context.WithTimeout(ctx, c.target.QueryTimeout())
 	defer stop()
-	types, err := c.query(typeCtx, fmt.Sprintf(queryImportTypes, strings.Join(columns, ", "), table), 1, func([]*string) bool { return false })
+	result, err := c.query(typeCtx, fmt.Sprintf(queryImportTypes, strings.Join(columns, ", "), table), 1, func(*engine.Result, []*string) bool { return false })
 	if err != nil {
 		return 0, errors.New(describe(typeCtx, err)) //nolint:err113 // The text comes from the server.
 	}
@@ -55,7 +55,7 @@ func (c *Conn) Append(ctx context.Context, table string, columns []string, rows 
 		// The quotes around a name also keep its letter case in JSON.
 		values := make(map[string]any, len(row))
 		for i, v := range row {
-			text := types[i].Type == typeText || types[i].Type == "ascii"
+			text := result.Columns[i].Type == typeText || result.Columns[i].Type == "ascii"
 			switch raw := jsontext.Value(v); {
 			// ScyllaDB does not read a collection from a string.
 			case !text && strings.ContainsAny(v, "[{") && raw.IsValid():

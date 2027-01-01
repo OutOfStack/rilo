@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/engine/vertica"
 	"github.com/outofstack/rilo/internal/profiles"
 	"github.com/stretchr/testify/require"
@@ -158,7 +159,7 @@ func Test_Run_MalformedAnswer(t *testing.T) {
 		target.QuerySeconds = 5
 		conn, _, err := vertica.Connect(t.Context(), target)
 		require.NoError(t, err)
-		out := conn.Run(t.Context(), []string{"SELECT 1"}, 5)
+		out := conn.Run(t.Context(), []string{"SELECT 1"}, engine.NewPreview(5), false)
 		conn.Close(t.Context())
 		if name == "" {
 			require.Empty(t, out.Error)

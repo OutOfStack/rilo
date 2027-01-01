@@ -42,7 +42,7 @@ Drag the divider above **Results** to resize the grid, or focus it and use the u
 - **Look around the server.** **Database info** lists roles and extensions on PostgreSQL, users, roles, grants, custom functions, disks, and cluster nodes on ClickHouse, users and roles on MongoDB, keyspaces, nodes, roles, and permissions on Cassandra and ScyllaDB, nodes, users, roles, grants, and resource pools on Vertica, and file details on SQLite. It changes nothing.
 - **Copy from the results.** Right-click a cell to copy its value, or its row as CSV, JSON Lines, or `INSERT`. Click row numbers to select several rows. Double-click a cell to see a long value whole, with JSON spread over lines.
 - **Keep your queries.** Double-click a tab to rename it. Closing a tab keeps its SQL. The clock beside **+** lists closed tabs, so you can find, reopen, or delete them.
-- **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. Export includes only loaded rows.
+- **Export the rows you see.** Save a result as CSV or JSON Lines. **Row limit** sets how many rows each result keeps, from the default 500 up to 10,000. A run keeps at most 20 MiB. If there were more rows, **Export all rows** runs the query again and writes every row to the file.
 
 ## Connections
 

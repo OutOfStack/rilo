@@ -61,7 +61,7 @@ make lint
 
 On Windows, `make test-ui` runs the [UI tests](.agents/skills/ui-tests/SKILL.md) with Playwright against disposable PostgreSQL, ClickHouse, MongoDB, Cassandra and Vertica containers. That page also lists the cases to check by hand.
 
-The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run TestPostgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
+The [integration test](internal/app/integration_test.go) runs only with `RILO_TEST_PORT` set. Point it at a disposable, password-authenticated, non-TLS PostgreSQL instance listening on loopback. Set `RILO_TEST_PASSWORD` for the `postgres` user and database. Run `go test -count=1 -run Postgres ./internal/app`. The test creates and drops a unique schema and exercises DDL, transactions, cancellation, imports, result precision and guarded reads.
 
 The [ClickHouse test](internal/app/clickhouse_test.go) runs only with `RILO_TEST_CLICKHOUSE_PORT` set to the HTTP port of a disposable server without TLS on loopback. Set `RILO_TEST_CLICKHOUSE_PASSWORD` for the `default` user, which needs access management. Run `go test -count=1 -run ClickHouse ./internal/app`. It creates and drops its own database and user.
 
@@ -93,7 +93,7 @@ The [Vertica test](internal/app/vertica_test.go) runs only with `RILO_TEST_VERTI
 - Test connection changes with a disposable profile. Check that a failed database switch preserves the original workspace and a successful switch refreshes the tree. TLS defaults to on and can be turned off for any host. Profile metadata lives in `%LOCALAPPDATA%\Rilo\profiles` on Windows and `~/Library/Application Support/Rilo/profiles` on macOS. Deleting a profile retains its hand-edited TOML.
 - Check that selecting SQL runs exactly that text. Edit the query after running it and verify that **Earlier SQL** displays the original. Switch between two connected databases and verify that each tab retains its backend PID, SQL and results. Disconnecting preserves tabs. Restarting restores only the SQL from the configured autosave folder, without connecting.
 - Each connected profile has one metadata connection and up to eight query sessions on demand. Check manual disconnect, idle expiry and optional disconnect on a new connection with an open transaction. A run can display up to 100 result sets. Preview limits cap retained data, but PostgreSQL can still process and transmit additional rows.
-- For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. CSV import appends text values in a separate transaction, or in batches on ClickHouse.
+- For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. **Export all rows** must stream a result of any size without keeping it in memory, and a failed or cancelled one must leave an existing file intact. CSV import appends text values in a separate transaction, or in batches on ClickHouse.
 - Review generated SQL as a draft. Table DDL omits standalone indexes, permissions, and storage settings.
 
 ## Maintaining the bundled skill

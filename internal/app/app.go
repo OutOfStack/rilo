@@ -35,6 +35,7 @@ var (
 	errConnectionChanged = errors.New("connection changed")
 	errActiveRequests    = errors.New("wait for running requests before disconnecting")
 	errOpenTransactions  = errors.New("finish open transactions before disconnecting")
+	errExportTransaction = errors.New("finish the open transaction before exporting all rows")
 	errInvalidObject     = errors.New("invalid object name")
 )
 
@@ -227,8 +228,8 @@ func (a *App) Connect(p profiles.Profile, password, disconnectToken string) (Con
 }
 
 // The empty key is reserved for catalog work. A busy session is owned by its caller.
-// perStatement leaves deadlines to callers that run many statements.
-func (a *App) lease(token, key, run string, perStatement bool) (context.Context, *session, func(), error) {
+// unbounded sets no deadline. The caller bounds its own work or lets the user cancel it.
+func (a *App) lease(token, key, run string, unbounded bool) (context.Context, *session, func(), error) {
 	a.mu.Lock()
 	w := a.workspaces[token]
 	if w == nil {
@@ -251,7 +252,7 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 	target := w.target
 	ctx := context.Background()
 	var cancel context.CancelFunc
-	if perStatement {
+	if unbounded {
 		ctx, cancel = context.WithCancel(ctx)
 	} else {
 		ctx, cancel = context.WithTimeout(ctx, target.QueryTimeout())
@@ -290,7 +291,7 @@ func (a *App) lease(token, key, run string, perStatement bool) (context.Context,
 }
 
 // leaseMetadata leases the catalog session. Unlike runs in a tab, its calls wait for each other.
-func (a *App) leaseMetadata(token string, perStatement bool) (context.Context, *session, func(), error) {
+func (a *App) leaseMetadata(token string, unbounded bool) (context.Context, *session, func(), error) {
 	a.mu.Lock()
 	w := a.workspaces[token]
 	a.mu.Unlock()
@@ -298,7 +299,7 @@ func (a *App) leaseMetadata(token string, perStatement bool) (context.Context, *
 		return nil, nil, nil, errStaleConnection
 	}
 	w.metadata.Lock()
-	ctx, s, release, err := a.lease(token, "", "", perStatement)
+	ctx, s, release, err := a.lease(token, "", "", unbounded)
 	if err != nil {
 		w.metadata.Unlock()
 		return nil, nil, nil, err
@@ -323,7 +324,7 @@ func (a *App) Run(token, tab, run string, statements []string, limit int) (engin
 		return engine.Outcome{}, err
 	}
 	defer release()
-	return s.conn.Run(ctx, statements, max(1, min(limit, maxRows))), nil
+	return s.conn.Run(ctx, statements, engine.NewPreview(max(1, min(limit, maxRows))), false), nil
 }
 
 // Cancel interrupts only the matching run, even if the tab has since been reused.

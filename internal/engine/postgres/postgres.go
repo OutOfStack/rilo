@@ -143,7 +143,7 @@ func connectError(err error, secure bool) error {
 	}
 }
 
-func (c *Conn) read(preview *engine.Preview, r *pgconn.ResultReader) (engine.Result, error) {
+func (c *Conn) read(sink *engine.Sink, r *pgconn.ResultReader) (engine.Result, error) {
 	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
 	for _, f := range r.FieldDescriptions() {
 		typ := fmt.Sprintf("oid %d", f.DataTypeOID)
@@ -161,7 +161,7 @@ func (c *Conn) read(preview *engine.Preview, r *pgconn.ResultReader) (engine.Res
 				row[i] = &s
 			}
 		}
-		if !preview.Keep(&result, row) {
+		if !sink.Keep(&result, row) {
 			break
 		}
 	}
@@ -173,12 +173,8 @@ func (c *Conn) read(preview *engine.Preview, r *pgconn.ResultReader) (engine.Res
 
 var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|show|table|explain)\b`)
 
-// Run executes the supplied statements and drains results beyond the preview limit.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) engine.Outcome {
-	return c.run(ctx, statements, limit, c.guard)
-}
-
-func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bool) (out engine.Outcome) {
+// Run executes the supplied statements and drains the rows that sink does not take.
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	pg := c.pg.PgConn()
 	defer func() {
@@ -194,13 +190,12 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 		out.Error = "Select non-empty SQL without NUL characters."
 		return out
 	}
-	preview := engine.NewPreview(limit)
-	if guard {
+	if c.guard || readOnly {
 		if pg.TxStatus() != 'I' {
 			out.Error = "Finish the current transaction first."
 			return out
 		}
-		c.runGuarded(ctx, statements, preview, &out)
+		c.runGuarded(ctx, statements, sink, &out)
 		return out
 	}
 	var err error
@@ -208,7 +203,7 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 	multi := pg.Exec(ctx, sql)
 	for multi.NextResult() {
 		var result engine.Result
-		result, err = c.read(preview, multi.ResultReader())
+		result, err = c.read(sink, multi.ResultReader())
 		out.Add(result)
 		if err != nil {
 			break
@@ -228,7 +223,7 @@ func (c *Conn) run(ctx context.Context, statements []string, limit int, guard bo
 }
 
 // runGuarded gives every statement its own read-only transaction and stops at the first error.
-func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *engine.Preview, out *engine.Outcome) {
+func (c *Conn) runGuarded(ctx context.Context, statements []string, sink *engine.Sink, out *engine.Outcome) {
 	for i, sql := range statements {
 		where := ""
 		if len(statements) > 1 {
@@ -242,7 +237,7 @@ func (c *Conn) runGuarded(ctx context.Context, statements []string, preview *eng
 		if err == nil {
 			var result engine.Result
 			// The extended protocol accepts exactly one statement, so none can end this transaction and write.
-			result, err = c.read(preview, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil))
+			result, err = c.read(sink, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil))
 			out.Add(result)
 			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			_, rollbackErr := c.pg.Exec(clean, rollback)

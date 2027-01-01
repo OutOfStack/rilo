@@ -223,7 +223,7 @@ func (c *Conn) Append(context.Context, string, []string, iter.Seq2[[]string, err
 }
 
 // Run executes the commands in order and stops at the first error.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out engine.Outcome) {
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	defer func() {
 		out.Elapsed = time.Since(start).Milliseconds()
@@ -233,7 +233,6 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		out.Error = "Select a command to run."
 		return out
 	}
-	preview := engine.NewPreview(limit)
 	for i, statement := range statements {
 		where, earlier := "", ""
 		if len(statements) > 1 {
@@ -248,7 +247,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			return out
 		}
 		write := writes(command)
-		if c.guard && write {
+		if (c.guard || readOnly) && write {
 			out.Error = where + "Read-only mode blocks writes. Only commands that read, such as find and aggregate, can run." + earlier
 			return out
 		}
@@ -257,7 +256,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			out.Error = where + sentence(describe(ctx, ctx.Err())) + earlier
 			return out
 		}
-		result, err := c.run(ctx, command, preview, limit)
+		result, err := c.run(ctx, command, sink)
 		if len(result.Rows) > 0 || err == nil {
 			out.Add(result)
 		}
@@ -276,7 +275,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 	return out
 }
 
-func (c *Conn) run(ctx context.Context, command bson.D, preview *engine.Preview, limit int) (engine.Result, error) {
+func (c *Conn) run(ctx context.Context, command bson.D, sink *engine.Sink) (engine.Result, error) {
 	name := command[0].Key
 	result := engine.Result{Documents: true, Columns: []engine.Column{{Name: "document", Type: "Extended JSON"}}, Rows: [][]*string{}, Tag: name}
 	database := c.database
@@ -300,9 +299,9 @@ func (c *Conn) run(ctx context.Context, command bson.D, preview *engine.Preview,
 		if _, ok := field(command, "cursor"); !ok && name == aggregate {
 			command = append(command, bson.E{Key: "cursor", Value: bson.D{}})
 		}
-		err = c.each(inSession, db, command, limit, func(document bson.Raw) (bool, error) {
+		err = c.each(inSession, db, command, sink.Want(0), func(document bson.Raw) (bool, error) {
 			row, e := text(document)
-			return e == nil && preview.Keep(&result, []*string{&row}), e
+			return e == nil && sink.Keep(&result, []*string{&row}), e
 		})
 		result.Tag += fmt.Sprintf(" %d", len(result.Rows))
 	} else {
@@ -318,7 +317,7 @@ func (c *Conn) run(ctx context.Context, command bson.D, preview *engine.Preview,
 			if e != nil {
 				return result, e
 			}
-			preview.Keep(&result, []*string{&row})
+			sink.Keep(&result, []*string{&row})
 			if err == nil {
 				err = bulkErrors(reply)
 			}
@@ -393,8 +392,9 @@ func returnsCursor(command bson.D) bool {
 	return false
 }
 
-// each calls keep for every document of a cursor until it returns false.
-func (c *Conn) each(ctx context.Context, db *mongo.Database, command bson.D, limit int, keep func(bson.Raw) (bool, error)) error {
+// each calls keep for every document of a cursor until it returns false. It requests batch of them at a time,
+// or as many as fit into a reply if batch is 0.
+func (c *Conn) each(ctx context.Context, db *mongo.Database, command bson.D, batch int, keep func(bson.Raw) (bool, error)) error {
 	cursor, err := db.RunCommandCursor(ctx, command)
 	if err != nil {
 		return err
@@ -404,8 +404,7 @@ func (c *Conn) each(ctx context.Context, db *mongo.Database, command bson.D, lim
 		defer stop()
 		_ = cursor.Close(closing)
 	}()
-	// One more document tells whether the preview is complete.
-	cursor.SetBatchSize(int32(limit + 1)) //nolint:gosec // The app limits it to 10,000.
+	cursor.SetBatchSize(int32(batch)) //nolint:gosec // At most one more than the row limit of 10,000.
 	for cursor.Next(ctx) {
 		if more, e := keep(cursor.Current); !more || e != nil {
 			return e

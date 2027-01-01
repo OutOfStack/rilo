@@ -45,6 +45,7 @@ var (
 	errAuthentication   = errors.New("authentication failed")
 	errServerRejected   = errors.New("ClickHouse rejected connection")
 	errStillRunning     = errors.New("ClickHouse did not confirm that it stopped the statement, so it may still run")
+	errMessage          = errors.New("ClickHouse sent a row with the wrong number of columns")
 	errPreviewRunning   = errors.New("The preview is full. ClickHouse did not confirm that it stopped the statement, so it may still run") //nolint:staticcheck // Shown as is.
 )
 
@@ -88,15 +89,15 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 	ctx, cancel := context.WithTimeout(ctx, t.ConnectTimeout())
 	defer cancel()
 	options := &ch.Options{
-		Protocol:    ch.HTTP,
-		Addr:        []string{net.JoinHostPort(t.Host, strconv.Itoa(int(t.Port)))},
-		Auth:        ch.Auth{Username: t.Username, Password: t.Password},
-		DialTimeout: t.ConnectTimeout(),
-		// Contexts end requests first. This only bounds a server that never answers.
-		ReadTimeout:  t.QueryTimeout() + 10*time.Second,
+		Protocol:     ch.HTTP,
+		Addr:         []string{net.JoinHostPort(t.Host, strconv.Itoa(int(t.Port)))},
+		Auth:         ch.Auth{Username: t.Username, Password: t.Password},
+		DialTimeout:  t.ConnectTimeout(),
 		MaxOpenConns: 1,
 		MaxIdleConns: 1,
 		TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
+			// Contexts end requests. An export has no time limit, and its first row can take long.
+			t.ResponseHeaderTimeout = 0
 			return transport{t}, nil
 		},
 	}
@@ -195,7 +196,7 @@ func (c *Conn) InTransaction() bool { return false }
 
 // Activity lists the queries that run on the connected server.
 func (c *Conn) Activity(ctx context.Context) engine.Outcome {
-	return c.Run(ctx, []string{queryRunning}, 500)
+	return c.Run(ctx, []string{queryRunning}, engine.NewPreview(500), false)
 }
 
 var overview = []engine.Query{
@@ -204,7 +205,7 @@ var overview = []engine.Query{
 
 // Overview lists the access rights, disks and cluster nodes that the connected server knows.
 func (c *Conn) Overview(ctx context.Context) []engine.Section {
-	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, 500) })
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, engine.NewPreview(500), false) })
 }
 
 // The server refuses writes in read-only mode too, but not KILL QUERY.
@@ -221,7 +222,7 @@ var (
 )
 
 // Run executes the statements in order and stops at the first error.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out engine.Outcome) {
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	defer func() {
 		out.Elapsed = time.Since(start).Milliseconds()
@@ -232,7 +233,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		out.Error = "Select non-empty SQL without NUL characters."
 		return out
 	}
-	preview := engine.NewPreview(limit)
+	guard := c.guard || readOnly
 	for i, statement := range statements {
 		where, earlier := "", ""
 		if len(statements) > 1 {
@@ -245,28 +246,28 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			out.Error = where + describe(ctx, ctx.Err()) + "." + earlier
 			return out
 		}
-		if c.guard && !guardedRead.MatchString(statement) {
+		if guard && !guardedRead.MatchString(statement) {
 			out.Error = where + "Read-only mode blocks writes. Only queries such as SELECT can run." + earlier
 			return out
 		}
 		// It can hide KILL QUERY, BACKUP and INSERT behind an allowed statement.
-		if c.guard && parallelWith.MatchString(statement) {
+		if guard && parallelWith.MatchString(statement) {
 			out.Error = where + "Read-only mode blocks PARALLEL WITH." + earlier
 			return out
 		}
-		result, err := c.run(ctx, statement, preview)
+		result, err := c.run(ctx, statement, sink, guard)
 		if err != nil {
 			if errors.Is(err, errPreviewRunning) {
 				out.Add(result)
 			}
 			out.Error = where + describe(ctx, err) + "."
-			if ctx.Err() != nil && !c.guard && (!guardedRead.MatchString(statement) || mentionsInsert.MatchString(statement) || parallelWith.MatchString(statement)) {
+			if ctx.Err() != nil && !guard && (!guardedRead.MatchString(statement) || mentionsInsert.MatchString(statement) || parallelWith.MatchString(statement)) {
 				out.Error += " ClickHouse keeps the changes it already made."
 			}
 			if errors.Is(err, errStillRunning) {
 				out.Error += " " + errStillRunning.Error() + "."
 			}
-			if e, ok := errors.AsType[*ch.Exception](err); ok && e.Code == codeReadOnly && c.guard && mentionsInsert.MatchString(statement) {
+			if e, ok := errors.AsType[*ch.Exception](err); ok && e.Code == codeReadOnly && guard && mentionsInsert.MatchString(statement) {
 				out.Error += " In read-only mode a query that contains the word insert cannot change settings."
 			}
 			out.Error += earlier
@@ -277,19 +278,19 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 	return out
 }
 
-func (c *Conn) run(ctx context.Context, sql string, preview *engine.Preview) (engine.Result, error) {
+func (c *Conn) run(ctx context.Context, sql string, sink *engine.Sink, guard bool) (engine.Result, error) {
 	// The server stops a query by itself when the connection closes, but only in its read-only mode.
 	reads := guardedRead.MatchString(sql) && !changesSession.MatchString(sql) && !mentionsInsert.MatchString(sql) && !parallelWith.MatchString(sql)
-	readonly := !c.locked && (c.guard || reads)
-	result, err := c.send(ctx, sql, preview, readonly)
-	if e, ok := errors.AsType[*ch.Exception](err); ok && readonly && !c.guard && (e.Code == codeLockedSetting || e.Code == codeReadOnly) {
+	readonly := !c.locked && (guard || reads)
+	result, err := c.send(ctx, sql, sink, readonly)
+	if e, ok := errors.AsType[*ch.Exception](err); ok && readonly && !guard && (e.Code == codeLockedSetting || e.Code == codeReadOnly) {
 		// An administrator or the query itself controls these settings.
-		return c.send(ctx, sql, preview, false)
+		return c.send(ctx, sql, sink, false)
 	}
 	return result, err
 }
 
-func (c *Conn) send(ctx context.Context, sql string, preview *engine.Preview, readonly bool) (engine.Result, error) {
+func (c *Conn) send(ctx context.Context, sql string, sink *engine.Sink, readonly bool) (engine.Result, error) {
 	settings := ch.Settings{}
 	if c.database != "" {
 		settings["database"] = c.database
@@ -314,14 +315,12 @@ func (c *Conn) send(ctx context.Context, sql string, preview *engine.Preview, re
 		settings["session_timeout"] = 3600
 	}
 	id := rand.Text()
-	result := engine.Result{Rows: [][]*string{}}
 	reads := guardedRead.MatchString(sql)
 	own := &request{}
 	running := false
-	var err error
-	result.Columns, err = c.query(ch.Context(context.WithValue(ctx, requestKey{}, own), ch.WithSettings(settings), ch.WithQueryID(id)), sql, func(row []*string) bool {
+	result, err := c.query(ch.Context(context.WithValue(ctx, requestKey{}, own), ch.WithSettings(settings), ch.WithQueryID(id)), sql, func(r *engine.Result, row []*string) bool {
 		// Stopping early could cut a write short.
-		return preview.Keep(&result, row) || !reads
+		return sink.Keep(r, row) || !reads
 	})
 	if ctx.Err() != nil || errors.Is(err, bufio.ErrTooLong) || result.Truncated && reads {
 		// The server does not always stop by itself when Rilo stops reading.
@@ -384,43 +383,48 @@ func (c *Conn) kill(ctx context.Context, id, server string, tries int) bool {
 }
 
 // query calls each for every row until it returns false.
-func (c *Conn) query(ctx context.Context, sql string, each func([]*string) bool, args ...any) ([]engine.Column, error) {
+func (c *Conn) query(ctx context.Context, sql string, each func(*engine.Result, []*string) bool, args ...any) (engine.Result, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	columns := []engine.Column{}
+	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
 	stream, err := c.db.QueryFormat(ctx, format, sql, args...)
 	if err != nil {
-		return columns, err
+		return result, err
 	}
 	defer func() { _ = stream.Close() }()
 	// Line breaks inside values are escaped.
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(nil, maxRow)
+	broken := false
 	for n := 0; lines.Scan(); n++ {
 		row := cells(lines.Text())
 		switch {
 		case n == 0:
 			for _, name := range row {
-				columns = append(columns, engine.Column{Name: text(name)})
+				result.Columns = append(result.Columns, engine.Column{Name: text(name)})
 			}
-		case len(row) != len(columns):
-			// An error cut the output short. Err reports it.
+		case len(row) != len(result.Columns):
+			// An error cut the output short, which Err reports. An empty line precedes the row of WITH TOTALS.
+			broken = broken || lines.Text() != ""
 		case n == 1:
 			for i, kind := range row {
-				columns[i].Type = text(kind)
+				result.Columns[i].Type = text(kind)
 			}
-		case !each(row):
+		case !each(&result, row):
 			stop() // Otherwise Close waits for up to 64 KB more.
-			return columns, nil
+			return result, nil
 		}
 	}
-	return columns, lines.Err()
+	if err = lines.Err(); err == nil && broken {
+		err = errMessage
+	}
+	return result, err
 }
 
 // rows returns the rows of a metadata query as text.
 func (c *Conn) rows(ctx context.Context, sql string, args ...any) ([][]string, error) {
 	var list [][]string
-	_, err := c.query(ctx, sql, func(row []*string) bool {
+	_, err := c.query(ctx, sql, func(_ *engine.Result, row []*string) bool {
 		values := make([]string, len(row))
 		for i, v := range row {
 			values[i] = text(v)
@@ -464,6 +468,8 @@ func describe(ctx context.Context, err error) string {
 		return "Statement cancelled"
 	case errors.Is(err, bufio.ErrTooLong):
 		return "A row is larger than 32 MB. Select fewer columns"
+	case errors.Is(err, errMessage):
+		return err.Error()
 	case strings.Contains(err.Error(), "trailing FORMAT clause"):
 		return "Remove the FORMAT clause. Rilo shows every result as a table"
 	}

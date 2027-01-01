@@ -3,6 +3,7 @@ package profiles
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -224,11 +225,11 @@ func (s Store) write(list []Profile) error {
 	if err := os.MkdirAll(s.Dir, 0700); err != nil {
 		return err
 	}
-	return WriteFile(filepath.Join(s.Dir, "profiles.json"), func(w io.Writer) error { return json.MarshalWrite(w, list) })
+	return WriteFile(context.Background(), filepath.Join(s.Dir, "profiles.json"), func(w io.Writer) error { return json.MarshalWrite(w, list) })
 }
 
-// WriteFile replaces path only after the new contents are complete.
-func WriteFile(path string, write func(io.Writer) error) error {
+// WriteFile replaces path only after the new contents are complete, and not if ctx has ended by then.
+func WriteFile(ctx context.Context, path string, write func(io.Writer) error) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".rilo-*")
 	if err != nil {
 		return err
@@ -241,6 +242,9 @@ func WriteFile(path string, write func(io.Writer) error) error {
 	}
 	if e := file.Close(); err == nil {
 		err = e
+	}
+	if err == nil {
+		err = ctx.Err() // Saving a large file takes a while.
 	}
 	if err != nil {
 		return err

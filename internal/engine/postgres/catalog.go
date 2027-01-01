@@ -150,12 +150,12 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 
 // Activity lists client sessions visible to the connected role.
 func (c *Conn) Activity(ctx context.Context) engine.Outcome {
-	return c.run(ctx, []string{querySessions}, 500, true)
+	return c.Run(ctx, []string{querySessions}, engine.NewPreview(500), true)
 }
 
 var overview = []engine.Query{{Name: "Database", SQL: queryDatabase}, {Name: "Extensions", SQL: queryExtensions}, {Name: "Roles", SQL: queryRoles}}
 
 // Overview lists the extensions of the database and the roles of the server.
 func (c *Conn) Overview(ctx context.Context) []engine.Section {
-	return engine.Sections(overview, func(sql string) engine.Outcome { return c.run(ctx, []string{sql}, 500, true) })
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, engine.NewPreview(500), true) })
 }

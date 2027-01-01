@@ -41,6 +41,8 @@ var (
 const (
 	querySession  = "SELECT CURRENT_USER(), CURRENT_DATABASE(), CURRENT_SCHEMA(), VERSION()"
 	setReadOnly   = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"
+	setReadWrite  = "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE"
+	showReadOnly  = "SHOW TRANSACTION_READ_ONLY"
 	autocommitOff = "SET SESSION AUTOCOMMIT TO OFF"
 	autocommitOn  = "SET SESSION AUTOCOMMIT TO ON"
 	rollback      = "ROLLBACK"
@@ -254,7 +256,41 @@ func (c *Conn) cleanUp(ctx context.Context, sql string) {
 }
 
 // Run executes statements in order and stops at the first error.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out engine.Outcome) {
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) engine.Outcome {
+	if readOnly && !c.guard {
+		return c.runReadOnly(ctx, statements, sink)
+	}
+	return c.run(ctx, statements, sink, c.guard)
+}
+
+// runReadOnly makes the whole session read-only meanwhile. The first word of a query does not tell whether it writes,
+// as in SELECT … INTO.
+func (c *Conn) runReadOnly(ctx context.Context, statements []string, sink *engine.Sink) engine.Outcome {
+	// Without autocommit, every statement here leaves a transaction open. It would keep its own mode.
+	end := func() {
+		if c.InTransaction() {
+			c.cleanUp(ctx, rollback)
+		}
+	}
+	defer end()
+	mode, err := c.rows(ctx, 2, showReadOnly)
+	end()
+	if err == nil && (len(mode) != 1 || mode[0][1] != "true") {
+		// A cancelled statement can still have changed the mode.
+		defer func() {
+			end()
+			c.cleanUp(ctx, setReadWrite)
+		}()
+		err = c.exec(ctx, setReadOnly)
+		end()
+	}
+	if err != nil {
+		return engine.Outcome{Error: runError(ctx, err), Tx: string(c.s.tx), Closed: c.s.closed}
+	}
+	return c.run(ctx, statements, sink, true)
+}
+
+func (c *Conn) run(ctx context.Context, statements []string, sink *engine.Sink, guard bool) (out engine.Outcome) {
 	start := time.Now()
 	defer func() {
 		out.Elapsed = time.Since(start).Milliseconds()
@@ -268,13 +304,12 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		out.Error = "Select non-empty SQL without NUL characters."
 		return out
 	}
-	preview := engine.NewPreview(limit)
 	for i, sql := range statements {
 		where := ""
 		if len(statements) > 1 {
 			where = fmt.Sprintf("Statement %d: ", i+1)
 		}
-		if c.guard && !guardedRead.MatchString(sql) {
+		if guard && !guardedRead.MatchString(sql) {
 			out.Error = where + "Read-only mode blocks writes. Only queries such as SELECT can run."
 			if i > 0 {
 				out.Error += " Earlier statements ran."
@@ -282,7 +317,7 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			return out
 		}
 		open := c.InTransaction()
-		result, err := c.statement(ctx, sql, preview, limit)
+		result, err := c.statement(ctx, sql, sink)
 		if err != nil {
 			out.Error = where + runError(ctx, err)
 			if i > 0 {
@@ -299,15 +334,14 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 	return out
 }
 
-func (c *Conn) statement(ctx context.Context, sql string, preview *engine.Preview, limit int) (engine.Result, error) {
+func (c *Conn) statement(ctx context.Context, sql string, sink *engine.Sink) (engine.Result, error) {
 	defer c.settle(ctx)
 	if beginning.MatchString(sql) {
 		if err := c.begin(ctx); err != nil {
 			return engine.Result{}, err
 		}
 	}
-	// One more row shows that there are more.
-	result, err := c.read(ctx, sql, limit+1, func(r *engine.Result, row []*string) { preview.Keep(r, row) })
+	result, err := c.read(ctx, sql, sink.Want(0), func(r *engine.Result, row []*string) { sink.Keep(r, row) })
 	// A write returns the number of its rows as a result.
 	if len(result.Columns) == 1 && result.Columns[0].Name == affectedRows && len(result.Rows) == 1 && result.Rows[0][0] != nil && writes[result.Tag] {
 		result.Tag += " " + *result.Rows[0][0]
