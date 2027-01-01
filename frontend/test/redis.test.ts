@@ -51,7 +51,7 @@ const items = [
 /** The text after accepting the suggestion called label, or all labels without one. */
 function complete(text: string, label?: string, explicit = false) {
   const pos = text.indexOf('|')
-  const doc = text.replace('|', '')
+  const doc = text.slice(0, pos) + text.slice(pos + 1)
   const state = EditorState.create({ doc })
   const context = { state, pos, explicit } as Parameters<ReturnType<typeof suggest>>[0]
   const result = suggest(items)(context)
