@@ -53,7 +53,7 @@ func Test_Name_IsReversible(t *testing.T) {
 
 func Test_ReadOnly_AllowsOnlyKnownReads(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{"get a", "Config Get maxmemory", "COMMAND", "command docs get", "XINFO STREAM s", "JSON.GET a $", "MULTI"} {
+	for _, text := range []string{"get a", "Config Get maxmemory", "COMMAND", "command docs get", "XINFO STREAM s", "ARGET a 0", "JSON.GET a $", "MULTI"} {
 		_, allowed, refused, err := redis.ParseForTest(text)
 		require.NoError(t, err)
 		require.True(t, allowed, text)
@@ -62,7 +62,7 @@ func Test_ReadOnly_AllowsOnlyKnownReads(t *testing.T) {
 	for _, text := range []string{
 		"SET a 1", "GETEX a EX 1", "GETDEL a", "SORT a STORE b", "GEORADIUS a 1 1 1 m STORE b", "BITFIELD a SET u8 0 1", "XREADGROUP GROUP g c STREAMS s >",
 		"CONFIG", "CONFIG SET maxmemory 1", "config rewrite", "COMMAND NEW", "CLIENT KILL ID 1", "ACL LOG RESET", "SLOWLOG RESET", "SCRIPT FLUSH", "MEMORY PURGE",
-		"FT.CONFIG SET TIMEOUT 1", "TS.ADD a * 1", "JSON.SET a $ 1", "EVAL 'return 1' 0", "EVAL_RO 'return 1' 0", "FCALL_RO f 0", "FLUSHALL", "PUBLISH a b", "NEWCOMMAND a", "'GET a'",
+		"FT.CONFIG SET TIMEOUT 1", "CF.COMPACT f", "FT.CURSOR DEL i 1", "TS.ADD a * 1", "JSON.SET a $ 1", "EVAL 'return 1' 0", "EVAL_RO 'return 1' 0", "FCALL_RO f 0", "FLUSHALL", "PUBLISH a b", "NEWCOMMAND a", "'GET a'",
 	} {
 		_, allowed, _, err := redis.ParseForTest(text)
 		require.NoError(t, err)
@@ -154,6 +154,7 @@ func Test_Replies_KeepOrderAndText(t *testing.T) {
 		// A message that the server sends by itself, and attributes of the reply.
 		">2\r\n+invalidate\r\n*1\r\n$1\r\na\r\n|1\r\n+ttl\r\n:1\r\n%2\r\n$1\r\nz\r\n,1.10\r\n$1\r\na\r\n*3\r\n:1\r\n_\r\n,inf\r\n",
 		"*3\r\n*2\r\n$1\r\na\r\n,1\r\n*2\r\n$1\r\nb\r\n,2.5\r\n:7\r\n",
+		"*2\r\n:1\r\n|1\r\n+ttl\r\n*1\r\n:60\r\n:2\r\n", // Attributes of an item do not count as an item.
 		"*-1\r\n", "*0\r\n", "%0\r\n", "#t\r\n", "(12345678901234567890\r\n",
 		"=14\r\ntxt:one\r\n\r\ntwo\r\n", "$4\r\n\xff\"\r\n\r\n",
 	))
@@ -165,6 +166,7 @@ func Test_Replies_KeepOrderAndText(t *testing.T) {
 	}{
 		{"field string,value double", `z|1.10 a|[1,null,"inf"]`},
 		{"item string,value double", "a|1 b|2.5 7|NULL"},
+		{"value integer", "1 2"},
 		{"value ", "NULL"}, {"value ", ""}, {"field ,value ", ""},
 		{"value boolean", "true"}, {"value integer", "12345678901234567890"},
 		{"value string", "one  two"}, {"value string", `"\xff\"\r\n"`},

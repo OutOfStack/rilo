@@ -131,7 +131,11 @@ func (w *wire) top() (reply, int, error) {
 		if next[0] != '>' && next[0] != '|' {
 			return w.head(true)
 		}
-		if _, err = w.value(false, 0); err != nil {
+		r, count, err := w.head(false)
+		if err == nil {
+			_, err = w.items(r, count, false, 0)
+		}
+		if err != nil {
 			return reply{}, 0, err
 		}
 	}
@@ -146,9 +150,14 @@ func (w *wire) answer() (reply, error) {
 	return w.items(r, count, true, 0)
 }
 
-// value reads any value, or skips it unless keep is set.
+// value reads any value, or skips it unless keep is set. Attributes before the value are not part of it.
 func (w *wire) value(keep bool, depth int) (reply, error) {
 	r, count, err := w.head(keep)
+	for err == nil && r.kind == '|' {
+		if _, err = w.items(r, count, false, depth); err == nil {
+			r, count, err = w.head(keep)
+		}
+	}
 	if err != nil {
 		return r, err
 	}
