@@ -554,6 +554,65 @@ test.describe('Queries', () => {
     }
   })
 
+  test('SQL-17 exports all rows of a limited result', async ({ page, rilo }) => {
+    await seed(page, rilo)
+    await connect(page, rilo)
+    const file = join(rilo.dir, 'all')
+    rilo.pick(file)
+    const all = dialog(page).getByLabel('Export all rows')
+    await run(page, 'CREATE TEMP TABLE mine AS SELECT generate_series(1, 12000) AS n;')
+    // A selection can start with a comment.
+    await write(page, '-- All of them\nSELECT n FROM mine ORDER BY n;')
+    await page.keyboard.press('Control+A')
+    await page.keyboard.press('Control+Enter')
+    await expect(page.locator('#count')).toContainText('500 rows')
+    // The export uses the query that ran and the session of the tab.
+    await write(page, 'SELECT edited')
+    await button(page, 'Export').click()
+    await expect(dialog(page)).toContainText('500 rows from a limited preview.')
+    await all.check()
+    await button(dialog(page), 'CSV').click()
+    await expect(dialog(page)).toContainText('12000 rows exported to')
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n')
+    expect([lines.length, lines[0], lines.at(-1)]).toEqual([12001, 'n', '12000'])
+    await button(dialog(page), 'Close').click()
+    await expect(page.locator('#grid tbody tr')).toHaveCount(500)
+
+    // PostgreSQL sends every row of a preview, so the run takes as long as the export.
+    await run(page, 'SELECT n, pg_sleep(0.005) FROM generate_series(1, 600) n;')
+    await button(page, 'Export').click()
+    await all.check()
+    await button(dialog(page), 'JSON Lines').click()
+    await expect(page.locator('#count')).toContainText('Running…')
+    await button(page, 'Cancel').click()
+    await expect(dialog(page)).toContainText('no file was written. Statement cancelled')
+    await button(dialog(page), 'Close').click()
+
+    await run(
+      page,
+      'INSERT INTO rilo_ui.items SELECT n, n FROM generate_series(10, 999) n RETURNING id;',
+    )
+    await button(page, 'Export').click()
+    await all.check()
+    await button(dialog(page), 'CSV').click()
+    await expect(dialog(page)).toContainText('Read-only mode blocks writes')
+    await button(dialog(page), 'Close').click()
+    expect(readFileSync(file, 'utf8').split('\n')).toHaveLength(12002)
+
+    // Its rows can depend on the transaction. A complete result needs no second run.
+    await run(page, 'BEGIN;')
+    await run(page, 'SELECT generate_series(1, 501);')
+    await button(page, 'Export').click()
+    await expect(dialog(page)).toContainText('outside a transaction')
+    await expect(all).toHaveCount(0)
+    await button(dialog(page), 'Close').click()
+    await run(page, 'ROLLBACK;')
+    await run(page, 'SELECT 1;')
+    await button(page, 'Export').click()
+    await expect(dialog(page)).toContainText('1 rows.')
+    await expect(all).toHaveCount(0)
+  })
+
   test('SQL-15 copies values and selected rows', async ({ page, rilo }) => {
     await seed(page, rilo)
     await connect(page, rilo)

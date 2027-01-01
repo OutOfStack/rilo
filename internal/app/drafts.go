@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -183,7 +184,7 @@ func (a *App) writeDraft(folder string, d Draft) error {
 			return err
 		}
 	}
-	return profiles.WriteFile(path, func(w io.Writer) error {
+	return profiles.WriteFile(context.Background(), path, func(w io.Writer) error {
 		_, e := io.WriteString(w, d.SQL)
 		return e
 	})
@@ -285,7 +286,7 @@ func copyDraft(from, to string) error {
 	if err != nil {
 		return err
 	}
-	if err = profiles.WriteFile(to, func(w io.Writer) error { _, e := w.Write(data); return e }); err != nil {
+	if err = profiles.WriteFile(context.Background(), to, func(w io.Writer) error { _, e := w.Write(data); return e }); err != nil {
 		return err
 	}
 	// The list shows this as the time of closing.

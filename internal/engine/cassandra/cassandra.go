@@ -261,9 +261,9 @@ func (c *Conn) InTransaction() bool { return false }
 // Activity lists the clients of the connected node.
 func (c *Conn) Activity(ctx context.Context) engine.Outcome {
 	if c.scylla {
-		return c.Run(ctx, []string{queryScyllaClients}, 500)
+		return c.Run(ctx, []string{queryScyllaClients}, engine.NewPreview(500), false)
 	}
-	return c.Run(ctx, []string{queryClients}, 500)
+	return c.Run(ctx, []string{queryClients}, engine.NewPreview(500), false)
 }
 
 var overview = []engine.Query{
@@ -273,7 +273,7 @@ var overview = []engine.Query{
 
 // Overview lists the keyspaces, the nodes that the connected one knows, and the access rights.
 func (c *Conn) Overview(ctx context.Context) []engine.Section {
-	return engine.Sections(overview, func(cql string) engine.Outcome { return c.Run(ctx, []string{cql}, 500) })
+	return engine.Sections(overview, func(cql string) engine.Outcome { return c.Run(ctx, []string{cql}, engine.NewPreview(500), false) })
 }
 
 var (
@@ -286,7 +286,7 @@ var (
 )
 
 // Run executes the statements in order and stops at the first error.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out engine.Outcome) {
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	defer func() {
 		out.Elapsed = time.Since(start).Milliseconds()
@@ -296,7 +296,6 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		out.Error = "Select a statement to run."
 		return out
 	}
-	preview := engine.NewPreview(limit)
 	for i, statement := range statements {
 		where, earlier := "", ""
 		if len(statements) > 1 {
@@ -310,11 +309,11 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 			return out
 		}
 		reads := guardedRead.MatchString(statement)
-		if c.target.Guard && !reads {
+		if (c.target.Guard || readOnly) && !reads {
 			out.Error = where + "Read-only mode blocks writes. Only queries such as SELECT can run." + earlier
 			return out
 		}
-		result, err := c.run(ctx, statement, preview, limit)
+		result, err := c.run(ctx, statement, sink)
 		if err != nil {
 			out.Error = where + describe(ctx, err) + "."
 			if !reads && unsure(ctx, err) {
@@ -328,41 +327,40 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 	return out
 }
 
-func (c *Conn) run(ctx context.Context, cql string, preview *engine.Preview, limit int) (engine.Result, error) {
-	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
+func (c *Conn) run(ctx context.Context, cql string, sink *engine.Sink) (engine.Result, error) {
+	tag := ""
 	if word := firstWord.FindStringSubmatch(cql); word != nil {
-		result.Tag = strings.ToUpper(word[1])
+		tag = strings.ToUpper(word[1])
 	}
 	if match := useKeyspace.FindStringSubmatch(cql); match != nil {
 		keyspace := strings.ToLower(match[1])
 		if keyspace == "" {
 			keyspace = strings.ReplaceAll(match[2], `""`, `"`)
 		}
-		return result, c.use(ctx, keyspace)
+		return engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}, Tag: tag}, c.use(ctx, keyspace)
 	}
-	// One more row tells whether the preview is complete.
-	columns, err := c.query(ctx, cql, min(limit+1, pageRows), func(row []*string) bool { return preview.Keep(&result, row) })
-	if len(columns) > 0 {
-		result.Columns = columns
+	result, err := c.query(ctx, cql, min(sink.Want(pageRows), pageRows), sink.Keep)
+	result.Tag = tag
+	if len(result.Columns) > 0 {
 		result.Tag += fmt.Sprintf(" %d", len(result.Rows))
 	}
 	return result, err
 }
 
 // query calls each for every row until it returns false.
-func (c *Conn) query(ctx context.Context, cql string, page int, each func([]*string) bool, args ...any) ([]engine.Column, error) {
-	columns, err := c.send(ctx, cql, page, each, args)
-	if !errors.Is(err, gocql.ErrNoConnections) || len(columns) > 0 {
-		return columns, err
+func (c *Conn) query(ctx context.Context, cql string, page int, each func(*engine.Result, []*string) bool, args ...any) (engine.Result, error) {
+	result, err := c.send(ctx, cql, page, each, args)
+	if !errors.Is(err, gocql.ErrNoConnections) || len(result.Columns) > 0 {
+		return result, err
 	}
 	// Nothing was sent. The driver itself would connect again only after a while.
 	if err = c.use(ctx, c.keyspace); err != nil {
-		return nil, fmt.Errorf("%w: %w", errLost, err)
+		return result, fmt.Errorf("%w: %w", errLost, err)
 	}
 	return c.send(ctx, cql, page, each, args)
 }
 
-func (c *Conn) send(ctx context.Context, cql string, page int, each func([]*string) bool, args []any) ([]engine.Column, error) {
+func (c *Conn) send(ctx context.Context, cql string, page int, each func(*engine.Result, []*string) bool, args []any) (engine.Result, error) {
 	local := false
 	start := func() *gocql.Iter {
 		query := c.session.Bind(cql, func(info *gocql.QueryInfo) ([]any, error) {
@@ -387,11 +385,11 @@ func (c *Conn) send(ctx context.Context, cql string, page int, each func([]*stri
 		iter = start()
 	}
 	kinds := iter.Columns()
-	columns := make([]engine.Column, len(kinds))
+	result := engine.Result{Columns: make([]engine.Column, len(kinds)), Rows: [][]*string{}}
 	var cells []*cell
 	var into []any
 	for i, k := range kinds {
-		columns[i] = engine.Column{Name: k.Name, Type: typeName(k.TypeInfo)}
+		result.Columns[i] = engine.Column{Name: k.Name, Type: typeName(k.TypeInfo)}
 		// The driver divides a tuple into its elements.
 		n := 1
 		if t, ok := k.TypeInfo.(gocql.TupleTypeInfo); ok {
@@ -413,11 +411,11 @@ func (c *Conn) send(ctx context.Context, cql string, page int, each func([]*stri
 			}
 			row[i], rest = joinTuple(t, rest[:len(t.Elems)]), rest[len(t.Elems):]
 		}
-		if !each(row) {
+		if !each(&result, row) {
 			break
 		}
 	}
-	return columns, iter.Close()
+	return result, iter.Close()
 }
 
 // joinTuple returns nil if every element is null, because the driver does not tell such a tuple from a null one.
@@ -438,7 +436,7 @@ func joinTuple(t gocql.TupleTypeInfo, cells []*cell) *string {
 // rows returns the rows of a metadata query as text.
 func (c *Conn) rows(ctx context.Context, cql string, args ...any) ([][]string, error) {
 	var list [][]string
-	_, err := c.query(ctx, cql, metadataRows, func(row []*string) bool {
+	_, err := c.query(ctx, cql, metadataRows, func(_ *engine.Result, row []*string) bool {
 		values := make([]string, len(row))
 		for i, v := range row {
 			if v != nil {

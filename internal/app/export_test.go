@@ -39,3 +39,8 @@ var ExportRows = exportRows
 func ImportCSVForTest(a *App, token string, file io.Reader, obj engine.Relation) (string, error) {
 	return a.importCSV(token, file, obj, func(string) bool { return true })
 }
+
+// SaveToForTest answers the save dialog with path. An empty path cancels it.
+func SaveToForTest(a *App, path string) {
+	a.dialogs.save = func(string) (string, error) { return path, nil }
+}

@@ -9,9 +9,10 @@ import (
 
 // Conn is one database session. Callers must not use it concurrently.
 type Conn interface {
-	// Run executes statements in order and keeps up to limit rows of each result.
-	// Only SQLite and writable PostgreSQL sessions accept a whole script in one item.
-	Run(ctx context.Context, statements []string, limit int) Outcome
+	// Run executes statements in order and passes their rows to sink. A query cannot write if readOnly is set,
+	// even in a writable session. Callers must not set it in a transaction.
+	// Only SQLite and writable PostgreSQL sessions accept a whole script in one item, and only without readOnly.
+	Run(ctx context.Context, statements []string, sink *Sink, readOnly bool) Outcome
 	Catalog(ctx context.Context) ([]Relation, error)
 	Details(ctx context.Context, obj Relation) (Details, error)
 	// Activity lists the client sessions of the connected server, or its running queries.
@@ -134,30 +135,50 @@ const (
 	maxBytes = 20 << 20
 )
 
-// Preview bounds the rows kept from one run.
-type Preview struct{ rows, bytes int }
+// Sink takes the rows of one run.
+type Sink struct {
+	want int
+	each func(r *Result, row []*string) bool
+}
 
-// NewPreview keeps up to rows of each result.
-func NewPreview(rows int) *Preview { return &Preview{rows: rows, bytes: maxBytes} }
-
-// Keep appends row to r, or marks r as truncated and returns false.
-func (p *Preview) Keep(r *Result, row []*string) bool {
-	if len(r.Rows) >= p.rows || p.bytes <= 0 {
-		r.Truncated = true
-		return false
-	}
-	// Besides its text, a value needs a pointer and a string header, and a row needs a slice header.
-	size := 24
-	for _, v := range row {
-		size += 24
-		if v != nil {
-			size += len(*v)
+// NewPreview keeps up to limit rows of each result.
+func NewPreview(limit int) *Sink {
+	bytes := maxBytes
+	// One more row tells whether the preview is complete.
+	return &Sink{want: limit + 1, each: func(r *Result, row []*string) bool {
+		if len(r.Rows) >= limit || bytes <= 0 {
+			return false
 		}
+		// Besides its text, a value needs a pointer and a string header, and a row needs a slice header.
+		size := 24
+		for _, v := range row {
+			size += 24
+			if v != nil {
+				size += len(*v)
+			}
+		}
+		if bytes -= size; bytes < 0 {
+			return false
+		}
+		r.Rows = append(r.Rows, row)
+		return true
+	}}
+}
+
+// NewStream passes every row to each, with the result it belongs to, until each returns false. It keeps none.
+func NewStream(each func(r *Result, row []*string) bool) *Sink { return &Sink{each: each} }
+
+// Want returns how many rows of a result to request, or all if the sink takes every row.
+func (s *Sink) Want(all int) int {
+	if s.want == 0 {
+		return all
 	}
-	if p.bytes -= size; p.bytes < 0 {
-		r.Truncated = true
-		return false
-	}
-	r.Rows = append(r.Rows, row)
-	return true
+	return s.want
+}
+
+// Keep passes a row of r on. It returns false and marks r as truncated once the sink takes no more rows of r.
+// The columns of r must be known.
+func (s *Sink) Keep(r *Result, row []*string) bool {
+	r.Truncated = r.Truncated || !s.each(r, row)
+	return !r.Truncated
 }

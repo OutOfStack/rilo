@@ -1,13 +1,16 @@
 package profiles_test
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/outofstack/rilo/internal/profiles"
+	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
 
@@ -275,4 +278,25 @@ func Test_Validate_SQLite(t *testing.T) {
 	if p.Validate() == nil {
 		t.Fatal("unknown engine accepted")
 	}
+}
+
+func Test_WriteFile_Cancelled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rows.csv")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
+	ctx, cancel := context.WithCancel(t.Context())
+	// The new contents are complete, but the file is not in place yet.
+	err := profiles.WriteFile(ctx, path, func(w io.Writer) error {
+		_, e := io.WriteString(w, "new")
+		cancel()
+		return e
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	data, err := os.ReadFile(path) //nolint:gosec // A temporary folder of the test.
+	require.NoError(t, err)
+	require.Equal(t, "old", string(data))
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
 }

@@ -111,6 +111,7 @@ These start a second container, `rilo-ui-test-tls`, that accepts only TLS and us
 | SQL-14 | Type `SELECT * FROM ite`, press Enter and run. Type `SELECT * FROM rilo_ui.`, then `SELECT * FROM rilo_ui.items x WHERE x.`. Add a column and type its name in an `UPDATE`. | `items` is suggested first and inserted as `rilo_ui.items`. The dots list only the three objects of that schema and the three columns. The new column is suggested. |
 | SQL-15 | Right-click cells and copy a value, one row, and rows 1 and 3 selected by their numbers. Run the copied `INSERT`. | Values and rows are copied as CSV, JSON Lines and `INSERT` with the name of the table. A row outside the selection is copied alone. **Copy value** is disabled for NULL. In a new result, Shift selects from the first row. |
 | SQL-16 | Double-click a JSON value and click **Copy**. Move to a long text with the arrow key and press Enter. | JSON is spread over lines with its numbers exact, and the original is copied. The long text is shown whole. |
+| SQL-17 | Select 12,000 rows of a temporary table with a comment before the query, edit the SQL, then **Export** → **Export all rows** → **CSV**. Repeat with a slow query and **Cancel**, and with `INSERT … RETURNING`. Open the dialog in a transaction and for a complete result. | The file has every row of the query that ran and the grid keeps its 500. The cancelled export and the refused write leave the file alone. In a transaction the dialog says why all rows are not offered. |
 
 ### SQLite
 

@@ -105,7 +105,7 @@ var overview = []engine.Query{{Name: "File", SQL: queryFile}}
 
 // Overview describes the file. SQLite has no users or roles.
 func (c *Conn) Overview(ctx context.Context) []engine.Section {
-	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, 1) })
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, engine.NewPreview(1), false) })
 }
 
 // The file is opened read-only. This also keeps out statements that write elsewhere, such as VACUUM INTO.
@@ -113,8 +113,11 @@ var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|explain|pragma
 
 var countsChanges = regexp.MustCompile(`(?i)^(insert|update|delete|replace)$`)
 
+// SQLite can apply a PRAGMA while it prepares the statement, before Rilo can check it.
+var pragma = regexp.MustCompile(`(?i)\bpragma\b`)
+
 // Run executes the statements in order and stops at the first error.
-func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out engine.Outcome) {
+func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	defer c.db.SetInterrupt(c.db.SetInterrupt(ctx))
 	defer func() {
@@ -129,7 +132,10 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		out.Error = "Select non-empty SQL without NUL characters."
 		return out
 	}
-	preview := engine.NewPreview(limit)
+	if readOnly && pragma.MatchString(sql) {
+		out.Error = "A query with the word PRAGMA cannot be exported as a whole."
+		return out
+	}
 	completed := 0
 	for rest := sql; rest != ""; {
 		stmt, tail, err := c.db.Prepare(rest)
@@ -143,12 +149,17 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 		if stmt == nil {
 			continue // Only a comment or white space.
 		}
-		if message := c.refuse(stmt, text); message != "" {
+		if message := refuse(stmt, text, c.guard || readOnly); message != "" {
 			_ = stmt.Close()
 			out.Error = message
 			return out
 		}
-		result := c.read(stmt, text, preview)
+		if readOnly && completed > 0 {
+			_ = stmt.Close()
+			out.Error = "Select one query that returns rows."
+			return out
+		}
+		result := c.read(stmt, text, sink)
 		err = stmt.Err()
 		// A statement that stopped at the row limit commits only here.
 		if e := stmt.Close(); err == nil {
@@ -168,19 +179,19 @@ func (c *Conn) Run(ctx context.Context, statements []string, limit int) (out eng
 	return out
 }
 
-func (c *Conn) refuse(stmt *sqlite3.Stmt, text string) string {
+func refuse(stmt *sqlite3.Stmt, text string, guard bool) string {
 	switch {
 	case stmt.BindCount() > 0:
 		// SQLite would run them as NULL.
 		return "Replace parameters such as $1 with values before running."
-	case c.guard && (!stmt.ReadOnly() || !guardedRead.MatchString(comments.ReplaceAllString(text, ""))):
+	case guard && (!stmt.ReadOnly() || !guardedRead.MatchString(comments.ReplaceAllString(text, ""))):
 		return "Read-only mode blocks writes. Only queries such as SELECT can run."
 	default:
 		return ""
 	}
 }
 
-func (c *Conn) read(stmt *sqlite3.Stmt, text string, preview *engine.Preview) engine.Result {
+func (c *Conn) read(stmt *sqlite3.Stmt, text string, sink *engine.Sink) engine.Result {
 	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
 	for i := range stmt.ColumnCount() {
 		result.Columns = append(result.Columns, engine.Column{Name: stmt.ColumnName(i), Type: strings.ToLower(stmt.ColumnDeclType(i))})
@@ -195,7 +206,7 @@ func (c *Conn) read(stmt *sqlite3.Stmt, text string, preview *engine.Preview) en
 				result.Columns[i].Type = strings.ToLower(stmt.ColumnType(i).String())
 			}
 		}
-		if !preview.Keep(&result, row) {
+		if !sink.Keep(&result, row) {
 			break
 		}
 	}

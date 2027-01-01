@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/outofstack/rilo/internal/engine"
 	"github.com/outofstack/rilo/internal/engine/mongodb"
 	"github.com/stretchr/testify/require"
 )
@@ -61,7 +62,7 @@ func Test_Run_CancelledBeforehand(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	out := (&mongodb.Conn{}).Run(ctx, []string{`{ insert: "items", documents: [{}] }`}, 1)
+	out := (&mongodb.Conn{}).Run(ctx, []string{`{ insert: "items", documents: [{}] }`}, engine.NewPreview(1), false)
 	require.Equal(t, "Statement cancelled.", out.Error)
 	require.Empty(t, out.Results)
 }

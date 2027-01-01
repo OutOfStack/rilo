@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -80,5 +81,5 @@ func (a *App) SaveSettings(s Settings) error {
 	if err = os.MkdirAll(a.store.Dir, 0700); err != nil {
 		return err
 	}
-	return profiles.WriteFile(filepath.Join(a.store.Dir, "settings.json"), func(w io.Writer) error { return json.MarshalWrite(w, s) })
+	return profiles.WriteFile(context.Background(), filepath.Join(a.store.Dir, "settings.json"), func(w io.Writer) error { return json.MarshalWrite(w, s) })
 }

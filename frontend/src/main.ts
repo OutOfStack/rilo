@@ -26,7 +26,8 @@ interface Tab {
   state: EditorState
   running?: string
   out?: engine.Outcome
-  source?: { doc: EditorState['doc']; sql: string; from?: number; label: string }
+  /** What ran, and the connection it ran on. */
+  source?: { doc: EditorState['doc']; sql: string; from?: number; label: string; token: string }
   index: number
   altered?: boolean
 }
@@ -403,32 +404,38 @@ $('source').onclick = () => {
   })
   editor.focus()
 }
+/** Shows a tab as running until work ends. Work gets the ID that cancels it. */
+async function busy(tab: Tab, work: (run: string) => Promise<void>) {
+  tab.running = String(++nextRun)
+  renderTabs()
+  renderResults()
+  try {
+    await work(tab.running)
+  } finally {
+    tab.running = undefined
+    renderTabs()
+    if (tab === current) renderResults()
+  }
+}
 async function execute(text: string, label: string, from?: number) {
   const tab = current
   if (!token || tab.running || tab.out?.Closed) return
   const doc = tab.state.doc
-  tab.running = String(++nextRun)
-  renderTabs()
-  renderResults()
   const p = db.profile(tab.profileID)
   const connection = db.live.get(tab.profileID)!
   const statements = engineOf(p).statements(text, !!p?.Guard)
-  try {
-    tab.out = await api.Run(token, tab.id, tab.running, statements, Number(limit.value))
+  await busy(tab, async (run) => {
+    tab.out = await api.Run(token, tab.id, run, statements, Number(limit.value))
     tab.index = 0
     if (tab.out.Error) showResults(true)
-    tab.source = { doc, sql: text, from, label }
+    tab.source = { doc, sql: text, from, label, token: connection.Token }
     tab.altered ||= engineOf(p).alters.test(text)
     // The object list has its own session, which sees a change only once it is committed.
     if (tab.altered && tab.out.Tx === 'I') {
       tab.altered = false
       reload(connection)
     }
-  } finally {
-    tab.running = undefined
-    renderTabs()
-    if (tab === current) renderResults()
-  }
+  })
 }
 function runSelection() {
   const s = current.state,
@@ -454,26 +461,48 @@ $('script').onclick = () => {
 $('cancel').onclick = () => api.Cancel(token, current.id, current.running!)
 $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
+/** Runs the query of a tab again and writes every row to a file. */
+const exportAll = (tab: Tab, query: string, format: string) =>
+  busy(tab, async (run) => {
+    const summary = await api.ExportAll(token, tab.id, run, query, format)
+    if (summary) show('Export', '<p>' + h(summary) + '</p>')
+  })
 $('exportData').onclick = () => {
-  const result = current.out!.Results![current.index]
+  const tab = current
+  const { out, source } = tab
+  const result = out!.Results![tab.index]
   const documents = result.Documents
+  const noun = documents ? 'documents' : 'rows'
+  const statements = engineOf(db.profile(tab.profileID)).statements(source!.sql, true)
+  // Another session can lack settings and temporary tables that the query used.
+  const repeatable =
+    out!.Results!.length === 1 &&
+    out!.Tx === 'I' &&
+    source!.token === token &&
+    statements.length === 1
   show(
-    'Export loaded rows',
-    '<p>' +
-      result.Rows!.length +
-      (documents ? ' documents' : ' rows') +
+    'Export results',
+    `<p>${result.Rows!.length} ${noun}` +
       (result.Truncated ? ' from a limited preview' : '') +
       (documents
         ? '. JSON Lines writes each document as Extended JSON on its own line.'
         : '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.') +
-      '</p><div class="row">' +
+      '</p>' +
+      (!result.Truncated
+        ? ''
+        : repeatable
+          ? `<label class="row"><input type="checkbox" id="allRows" aria-describedby="allRowsNote">Export all ${noun}</label>
+ <p class="note" id="allRowsNote">This runs the query again in read-only mode, without the row limit and the time limit. The data may have changed. A limit in the query itself still applies.</p>`
+          : `<p class="note">To export all ${noun}, run the query by itself and outside a transaction.</p>`) +
+      '<div class="row">' +
       (documents ? '' : '<button id="csv" class="outline push">CSV</button>') +
       `<button id="jsonl" class="primary${documents ? ' push' : ''}">JSON Lines</button></div>`,
   )
   for (const fmt of documents ? ['jsonl'] : ['csv', 'jsonl'])
     $(fmt).onclick = async () => {
+      const all = result.Truncated && repeatable && input('allRows').checked
       modal.close()
-      await api.Export(result, fmt)
+      await (all ? exportAll(tab, statements[0], fmt) : api.Export(result, fmt))
     }
 }
 async function activity(button: HTMLButtonElement) {

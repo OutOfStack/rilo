@@ -142,7 +142,7 @@ func (c *Conn) Details(ctx context.Context, obj engine.Relation) (engine.Details
 
 // Activity lists the client sessions visible to the user.
 func (c *Conn) Activity(ctx context.Context) engine.Outcome {
-	return c.Run(ctx, []string{querySessions}, 500)
+	return c.Run(ctx, []string{querySessions}, engine.NewPreview(500), false)
 }
 
 var overview = []engine.Query{
@@ -156,5 +156,5 @@ var overview = []engine.Query{
 
 // Overview describes the database and its nodes, users, roles, grants and resource pools.
 func (c *Conn) Overview(ctx context.Context) []engine.Section {
-	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, 500) })
+	return engine.Sections(overview, func(sql string) engine.Outcome { return c.Run(ctx, []string{sql}, engine.NewPreview(500), false) })
 }
