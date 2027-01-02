@@ -555,11 +555,11 @@ $('exportData').onclick = () => {
   const documents = result.Documents
   const noun = nounOf(result) + 's'
   const query = repeatable(tab)
-  const selected = $('copySelection').dataset.count
+  const selected = Number($('copySelection').dataset.count)
   show(
     'Export results',
     (selected
-      ? `<p id="exportScope" class="notice" role="status">${h(selected)} selected. Export includes all ${result.Rows!.length} displayed ${noun}. To copy just the selection, use ${h($('selection').textContent!)} in Results.</p>`
+      ? `<p id="exportScope" class="notice" role="status">${selected} selected. Export includes all ${result.Rows!.length} displayed ${noun}. To copy just the selection, use Copy ${countLabel(result, selected)} in Results.</p>`
       : '') +
     `<p>${result.Rows!.length} ${noun}` +
       (limited ? ' from a limited preview' : '') +
