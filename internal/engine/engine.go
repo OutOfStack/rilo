@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"regexp"
 	"strings"
 )
 
@@ -167,14 +168,18 @@ const (
 // Sink takes the rows of one run.
 type Sink struct {
 	want int
+	skip int
 	each func(r *Result, row []*string) bool
 }
 
 // NewPreview keeps up to limit rows of each result.
-func NewPreview(limit int) *Sink {
+func NewPreview(limit int) *Sink { return NewPage(0, limit) }
+
+// NewPage keeps up to limit rows after the first skip rows. It is for a run with one result, unless skip is 0.
+func NewPage(skip, limit int) *Sink {
 	bytes := maxBytes
 	// One more row tells whether the preview is complete.
-	return &Sink{want: limit + 1, each: func(r *Result, row []*string) bool {
+	return &Sink{want: skip + limit + 1, skip: skip, each: func(r *Result, row []*string) bool {
 		if len(r.Rows) >= limit || bytes <= 0 {
 			return false
 		}
@@ -205,9 +210,50 @@ func (s *Sink) Want(all int) int {
 	return s.want
 }
 
+var (
+	// Without FROM there are few rows, and functions of Vertica such as EXPORT_OBJECTS refuse a limit.
+	plainSelect = regexp.MustCompile(`(?is)^\s*(?:select|with)\b.*\bfrom\b`)
+	notCode     = regexp.MustCompile(`(?s)'[^']*'|"[^"]*"|--[^\n]*|/\*.*?\*/`)
+	// A query with one of these can already have a limit, cannot take one at its end, or is more than a query.
+	// ClickHouse limits only the last part of a UNION, EXCEPT or INTERSECT.
+	// The words also count inside text and names. The query then runs without an added limit.
+	notPlain = regexp.MustCompile(`(?i);|\b(?:limit|top|union|except|intersect|offset|fetch|for|into|settings|format|parallel|insert|update|delete|merge)\b`)
+)
+
+// Limit adds the number of rows that s wants to a plain SELECT, so that the server can plan for it.
+// A large sort is then much faster. Functions that the query calls run only for these rows.
+func (s *Sink) Limit(sql string) string {
+	text := strings.TrimRight(sql, "; \t\r\n")
+	if s.want == 0 || !plainSelect.MatchString(notCode.ReplaceAllString(text, " ")) || notPlain.MatchString(text) {
+		return sql
+	}
+	// A comment can end the text, so the limit needs its own line.
+	return text + s.limit()
+}
+
+// Limited reports whether sql is what Limit returns for a plain SELECT. The server then needs no request to stop.
+func (s *Sink) Limited(sql string) bool {
+	text, ok := strings.CutSuffix(sql, s.limit())
+	return ok && s.Limit(text) == sql
+}
+
+func (s *Sink) limit() string { return fmt.Sprintf("\nLIMIT %d", s.want) }
+
+// Skip reports whether the next row comes before the page. Call it before Keep if a row is slow to build.
+func (s *Sink) Skip() bool {
+	if s.skip == 0 {
+		return false
+	}
+	s.skip--
+	return true
+}
+
 // Keep passes a row of r on. It returns false and marks r as truncated once the sink takes no more rows of r.
 // The columns of r must be known.
 func (s *Sink) Keep(r *Result, row []*string) bool {
+	if s.Skip() {
+		return true
+	}
 	r.Truncated = r.Truncated || !s.each(r, row)
 	return !r.Truncated
 }

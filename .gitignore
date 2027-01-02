@@ -10,14 +10,16 @@
 
 /AGENTS.md
 /CLAUDE.md
-# Local agent files, except the shared ui-tests skill.
+# Local agent files, except the shared skills.
 /.claude/*
 !/.claude/skills/
 /.claude/skills/*
+!/.claude/skills/add-engine
 !/.claude/skills/ui-tests
 /.agents/*
 !/.agents/skills/
 /.agents/skills/*
+!/.agents/skills/add-engine/
 !/.agents/skills/ui-tests/
 .codex
 

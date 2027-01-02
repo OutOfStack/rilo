@@ -182,7 +182,7 @@ func (c *Conn) read(ctx context.Context, sql string, limit int, keep func(*engin
 		&msgs.FEParseMsg{PreparedName: statementName, Command: sql},
 		&msgs.FEDescribeMsg{TargetType: msgs.CmdTargetTypeStatement, TargetName: statementName},
 		bind,
-		&msgs.FEExecuteMsg{RowLimit: uint32(limit)}, //nolint:gosec // The app limits it to a few thousand.
+		&msgs.FEExecuteMsg{RowLimit: uint32(limit)}, //nolint:gosec // At most the largest page that App.Page asks for.
 		&msgs.FESyncMsg{},
 	)
 	if broken {

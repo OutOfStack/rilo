@@ -149,6 +149,9 @@ func Test_Vertica_Statements(t *testing.T) {
 	require.Equal(t, []string{"1|d"}, texts(out.Results[5]))
 	require.Equal(t, []string{"1"}, texts(out.Results[6]))
 
+	// This function refuses a LIMIT.
+	require.Empty(t, v.run(t, 5, "SELECT 1", "SELECT DISPLAY_LICENSE() /* from */").Error)
+
 	const local = "Files of this computer are not sent to the server. Import a CSV file into a table, or use a file on the server."
 	for sql, want := range map[string]string{
 		"SELECT nope":                       `42703 · Column "nope" does not exist`,

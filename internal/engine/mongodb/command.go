@@ -95,7 +95,7 @@ func field(d bson.D, name string) (any, bool) {
 // These only read. A name outside the list may write, also one that a newer server adds.
 var reads = map[string]bool{
 	aggregate: true, "buildInfo": true, "collStats": true, "connectionStatus": true, "count": true, "currentOp": true,
-	"dataSize": true, "dbStats": true, "distinct": true, "explain": true, "find": true, "getParameter": true, "hello": true,
+	"dataSize": true, "dbStats": true, "distinct": true, "explain": true, find: true, "getParameter": true, "hello": true,
 	"hostInfo": true, "listCollections": true, "listCommands": true, "listDatabases": true, "listIndexes": true, "ping": true,
 	"rolesInfo": true, "serverStatus": true, "top": true, "usersInfo": true,
 }

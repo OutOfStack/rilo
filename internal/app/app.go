@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ var (
 	errActiveRequests    = errors.New("wait for running requests before disconnecting")
 	errOpenTransactions  = errors.New("finish open transactions before disconnecting")
 	errExportTransaction = errors.New("finish the open transaction before exporting all rows")
+	errPageTransaction   = errors.New("finish the open transaction before showing other rows")
 	errInvalidObject     = errors.New("invalid object name")
 )
 
@@ -72,6 +74,8 @@ type driver struct {
 	quote func(parts ...string) string
 	// importNote explains how a CSV import treats values and errors.
 	importNote string
+	// limits reports that a SELECT can end in LIMIT. The other engines limit rows only in their protocol.
+	limits bool
 }
 
 const (
@@ -80,17 +84,18 @@ const (
 )
 
 var drivers = map[string]driver{
-	"":                 {connector(postgres.Connect), quoteName, oneTransaction},
-	profiles.SQLite:    {connector(sqlite.Connect), quoteName, oneTransaction},
-	profiles.Vertica:   {connector(vertica.Connect), quoteName, oneTransaction},
-	profiles.Cassandra: {connector(cassandra.Connect), quoteName, eachRow},
-	profiles.ScyllaDB:  {connector(cassandra.Connect), quoteName, eachRow},
+	"":                 {connector(postgres.Connect), quoteName, oneTransaction, true},
+	profiles.SQLite:    {connector(sqlite.Connect), quoteName, oneTransaction, true},
+	profiles.Vertica:   {connector(vertica.Connect), quoteName, oneTransaction, true},
+	profiles.Cassandra: {connector(cassandra.Connect), quoteName, eachRow, false},
+	profiles.ScyllaDB:  {connector(cassandra.Connect), quoteName, eachRow, false},
 	// Collections and keys do not accept a CSV import.
-	profiles.MongoDB: {connector(mongodb.Connect), quoteName, ""},
-	profiles.Redis:   {connector(redis.Connect), quoteName, ""},
+	profiles.MongoDB: {connector(mongodb.Connect), quoteName, "", false},
+	profiles.Redis:   {connector(redis.Connect), quoteName, "", false},
 	profiles.ClickHouse: {
 		connector(clickhouse.Connect), clickhouse.Quote,
 		"ClickHouse converts them to the column types and reads an empty integer or decimal as 0. Rows are added in batches of up to 100,000 without a transaction, so a failed import can leave earlier batches.",
+		true,
 	},
 }
 
@@ -109,14 +114,38 @@ func connector[C engine.Conn](connect func(context.Context, profiles.Target) (C,
 
 type session struct {
 	conn   engine.Conn
+	limits bool
 	run    string
 	cancel context.CancelFunc
 }
 
 func (s *session) open(ctx context.Context, t profiles.Target) (engine.Info, error) {
-	c, info, err := drivers[t.Engine].connect(ctx, t)
-	s.conn = c
+	d := drivers[t.Engine]
+	c, info, err := d.connect(ctx, t)
+	s.conn, s.limits = c, d.limits
 	return info, err
+}
+
+// rejectedLimit matches the syntax errors that a server finds before a query starts.
+// An error that a function raises has another code, or no position if it comes from SQL that the function runs.
+var rejectedLimit = regexp.MustCompile(`(?is)^(?:42601 · .*\(position \d+\)|62 · syntax error.*|near "limit": syntax error.*)\.?$`)
+
+// query runs statements and adds the limit of sink to the plain ones.
+func (s *session) query(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) engine.Outcome {
+	if !s.limits {
+		return s.conn.Run(ctx, statements, sink, readOnly)
+	}
+	limited := make([]string, len(statements))
+	for i, text := range statements {
+		limited[i] = sink.Limit(text)
+	}
+	idle := !s.conn.InTransaction()
+	out := s.conn.Run(ctx, limited, sink, readOnly)
+	// Nothing ran, so this is safe. The user must not see an error about text that Rilo added.
+	if idle && len(statements) == 1 && limited[0] != statements[0] && rejectedLimit.MatchString(out.Error) {
+		return s.conn.Run(ctx, statements, sink, readOnly)
+	}
+	return out
 }
 
 func (s *session) close(ctx context.Context) {
@@ -318,6 +347,19 @@ const maxRows = 10_000
 
 // Run executes the supplied statements on the tab’s dedicated session and keeps up to limit rows of each result.
 func (a *App) Run(token, tab, run string, statements []string, limit int) (engine.Outcome, error) {
+	return a.show(token, tab, run, statements, 0, limit, false)
+}
+
+// maxSkip keeps the number of wanted rows within what every driver accepts.
+const maxSkip = 1_000_000_000
+
+// Page runs a query again in its tab and keeps up to limit rows after the first skip rows. It never writes.
+func (a *App) Page(token, tab, run, query string, skip, limit int) (engine.Outcome, error) {
+	return a.show(token, tab, run, []string{query}, skip, limit, true)
+}
+
+// show runs statements in a tab and bounds the rows that it keeps. If again is set, they ran before and must only read.
+func (a *App) show(token, tab, run string, statements []string, skip, limit int, again bool) (engine.Outcome, error) {
 	if tab == "" || run == "" {
 		return engine.Outcome{}, errMissingRun
 	}
@@ -326,7 +368,11 @@ func (a *App) Run(token, tab, run string, statements []string, limit int) (engin
 		return engine.Outcome{}, err
 	}
 	defer release()
-	return s.conn.Run(ctx, statements, engine.NewPreview(max(1, min(limit, maxRows))), false), nil
+	if again && s.conn.InTransaction() {
+		return engine.Outcome{}, errPageTransaction
+	}
+	sink := engine.NewPage(max(0, min(skip, maxSkip)), max(1, min(limit, maxRows)))
+	return s.query(ctx, statements, sink, again), nil
 }
 
 // Cancel interrupts only the matching run, even if the tab has since been reused.

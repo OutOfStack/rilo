@@ -644,6 +644,8 @@ article:has(#grid[hidden]) {
 #exportData {
   padding: 4px 9px;
 }
+#previousPage,
+#nextPage,
 #toggleResults {
   padding: 4px;
 }

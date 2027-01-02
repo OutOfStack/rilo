@@ -40,10 +40,14 @@ var (
 )
 
 const (
-	querySession  = "SELECT current_user, current_database(), COALESCE(current_schema(), '')"
+	// Otherwise, a scan of a large table starts where the last one stopped, and the pages of a result do not fit together.
+	querySession  = "SELECT current_user, current_database(), COALESCE(current_schema(), ''), set_config('synchronize_seqscans', 'off', false)"
 	beginReadOnly = "BEGIN READ ONLY"
 	rollback      = "ROLLBACK"
 )
+
+// cancelDelay is how long the server has to confirm that it stopped a statement.
+const cancelDelay = 4 * time.Second
 
 // Conn is one PostgreSQL session.
 type Conn struct {
@@ -80,13 +84,13 @@ func Connect(ctx context.Context, t profiles.Target) (*Conn, engine.Info, error)
 		cfg.RuntimeParams["default_transaction_read_only"] = "on"
 	}
 	cfg.BuildContextWatcherHandler = func(c *pgconn.PgConn) ctxwatch.Handler {
-		return &pgconn.CancelRequestContextWatcherHandler{Conn: c, DeadlineDelay: 4 * time.Second}
+		return &pgconn.CancelRequestContextWatcherHandler{Conn: c, DeadlineDelay: cancelDelay}
 	}
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, info, connectError(err, t.TLS)
 	}
-	err = c.QueryRow(ctx, querySession).Scan(&info.User, &info.Database, &info.Schema)
+	err = c.QueryRow(ctx, querySession).Scan(&info.User, &info.Database, &info.Schema, nil)
 	if err != nil || info.Database != t.Database {
 		closeConn(ctx, c)
 		return nil, info, errDatabaseMismatch
@@ -143,7 +147,8 @@ func connectError(err error, secure bool) error {
 	}
 }
 
-func (c *Conn) read(sink *engine.Sink, r *pgconn.ResultReader) (engine.Result, error) {
+// read passes the rows of r to sink. If stops is set, it ends the statement once sink takes no more.
+func (c *Conn) read(ctx context.Context, sink *engine.Sink, r *pgconn.ResultReader, stops bool) (engine.Result, error) {
 	result := engine.Result{Columns: []engine.Column{}, Rows: [][]*string{}}
 	for _, f := range r.FieldDescriptions() {
 		typ := fmt.Sprintf("oid %d", f.DataTypeOID)
@@ -162,18 +167,29 @@ func (c *Conn) read(sink *engine.Sink, r *pgconn.ResultReader) (engine.Result, e
 			}
 		}
 		if !sink.Keep(&result, row) {
+			if stops {
+				c.stop(ctx)
+			}
 			break
 		}
 	}
-	// Drain rows beyond the preview. Cancelling here could undo later statements.
+	// Drain the rows that the server still sends.
 	tag, err := r.Close()
 	result.Tag = tag.String()
 	return result, err
 }
 
+// stop asks the server to end the running statement. If that fails, the statement only takes longer.
+// A row limit in the protocol would need no second connection, but PostgreSQL then runs the query without parallel workers.
+func (c *Conn) stop(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, cancelDelay)
+	defer cancel()
+	_ = c.pg.PgConn().CancelRequest(ctx)
+}
+
 var guardedRead = regexp.MustCompile(`(?i)^\s*(select|with|values|show|table|explain)\b`)
 
-// Run executes the supplied statements and drains the rows that sink does not take.
+// Run executes the supplied statements. A query ends once sink takes no more rows, but only if nothing can write.
 func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
 	pg := c.pg.PgConn()
@@ -203,7 +219,8 @@ func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, 
 	multi := pg.Exec(ctx, sql)
 	for multi.NextResult() {
 		var result engine.Result
-		result, err = c.read(sink, multi.ResultReader())
+		// Stopping the statement here could undo what it or an earlier one changed.
+		result, err = c.read(ctx, sink, multi.ResultReader(), false)
 		out.Add(result)
 		if err != nil {
 			break
@@ -237,7 +254,10 @@ func (c *Conn) runGuarded(ctx context.Context, statements []string, sink *engine
 		if err == nil {
 			var result engine.Result
 			// The extended protocol accepts exactly one statement, so none can end this transaction and write.
-			result, err = c.read(sink, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil))
+			result, err = c.read(ctx, sink, c.pg.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil), !sink.Limited(sql))
+			if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == codeQueryCanceled && result.Truncated {
+				err = nil // The wanted rows are here.
+			}
 			out.Add(result)
 			clean, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			_, rollbackErr := c.pg.Exec(clean, rollback)

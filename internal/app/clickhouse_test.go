@@ -185,6 +185,7 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 	server, err := url.Parse("http://" + net.JoinHostPort(p.Host, strconv.Itoa(int(p.Port))))
 	require.NoError(t, err)
 	var kills, misses atomic.Int32
+	var lost atomic.Bool        // Name a session that the server does not know.
 	var hold, fails atomic.Bool // Keep the query's connection open after Rilo leaves. Answer with the error of newer servers.
 	var clients sync.Map
 	var atKill atomic.Pointer[func()]
@@ -194,6 +195,11 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 	balancer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		if lost.Load() {
+			q := r.URL.Query()
+			q.Set("session_id", "lost")
+			r.URL.RawQuery = q.Encode()
+		}
 		if bytes.Contains(body, []byte("KILL QUERY")) {
 			clients.Store(r.RemoteAddr, true)
 			if f := atKill.Load(); f != nil {
@@ -231,7 +237,7 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 		return out
 	}
 	running := func(mark string) string {
-		out := run(direct.Token, "SELECT count() FROM system.processes WHERE query LIKE '%"+mark+"' AND query_id <> queryID()")
+		out := run(direct.Token, "SELECT count() FROM system.processes WHERE query LIKE '%"+mark+"%' AND query_id <> queryID()")
 		require.Empty(t, out.Error)
 		return *out.Results[0].Rows[0][0]
 	}
@@ -272,11 +278,33 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 	require.Equal(t, "1", running("lost write"))
 	run(direct.Token, "KILL QUERY WHERE query LIKE '%lost write' SYNC")
 
-	// A full preview asks only until the server of the query answers.
-	kills.Store(0)
-	misses.Store(0)
-	require.True(t, run(w.Token, "SELECT number FROM system.numbers").Results[0].Truncated)
-	require.Equal(t, int32(1), kills.Load())
+	// A full preview asks only until the server of the query answers. A query with an added limit ends by itself.
+	for query, asks := range map[string]int32{
+		"SELECT number FROM system.numbers LIMIT 1000000000000":                                   1,
+		"SELECT number FROM system.numbers UNION ALL SELECT number FROM system.numbers\nLIMIT 11": 1,
+		"SELECT number FROM system.numbers":                                                       0,
+	} {
+		kills.Store(0)
+		misses.Store(0)
+		require.True(t, run(w.Token, query).Results[0].Truncated)
+		require.Equal(t, asks, kills.Load(), query)
+	}
+
+	// Without its session, a query can read other tables. Only a new run may go on.
+	require.Empty(t, run(w.Token, "USE system").Error)
+	const database = "SELECT currentDatabase() FROM numbers(20)"
+	lost.Store(true)
+	for range 2 {
+		out, e := a.Page(w.Token, "a", "run", database, 10, 10)
+		require.NoError(t, e)
+		require.Contains(t, out.Error, "The server ended this tab's session.")
+		lost.Store(false)
+		require.NotEmpty(t, run(w.Token, "SELECT nope").Error) // Nothing new to show.
+	}
+	require.Equal(t, p.Database, *run(w.Token, database).Results[0].Rows[0][0])
+	out, err := a.Page(w.Token, "a", "run", database, 10, 10)
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
 
 	// The server refuses to stop the reads of this user on disconnect. This one goes on after its preview.
 	user := p.Database + "_locked"
@@ -303,7 +331,7 @@ func Test_ClickHouse_StopsQueriesBehindBalancer(t *testing.T) {
 	// These end by themselves, so nothing is left to stop.
 	misses.Store(0)
 	for range 20 {
-		out := run(l.Token, "SELECT number FROM numbers(11)")
+		out := run(l.Token, "SELECT number FROM numbers(11) LIMIT 11")
 		require.Empty(t, out.Error)
 		require.True(t, out.Results[0].Truncated)
 		require.Len(t, out.Results[0].Rows, 10)

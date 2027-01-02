@@ -15,7 +15,7 @@ Fixes go into the next release. Older versions get no updates.
 
 ## What it does not protect
 
-- **Read-only mode prevents mistakes. It does not enforce permissions.** Anyone using Rilo can turn it off. On PostgreSQL, a query can also call a function whose effect no rollback undoes, such as `pg_terminate_backend`. On Vertica, functions such as `CLOSE_SESSION` and `EXPORT_OBJECTS` can still act on the server. For production, connect as a database user that can only read, or make the SQLite file read-only.
+- **Read-only mode prevents mistakes. It does not enforce permissions.** Anyone using Rilo can turn it off. On PostgreSQL, a query can also call a function whose effect no rollback undoes, such as `pg_terminate_backend`. On Vertica, functions such as `CLOSE_SESSION` and `EXPORT_OBJECTS` can still act on the server. With writes enabled, a function that a `SELECT` calls for many rows runs only for about as many as **Row limit** shows. For production, connect as a database user that can only read, or make the SQLite file read-only.
 - **SQL drafts are plain text.** They include any secrets you type, and closed tabs stay until you delete them. Changing the autosave folder leaves the old files in place.
 - **Interrupted writes can be partly saved.** A failed CSV import can leave some rows on ClickHouse, Cassandra and ScyllaDB. A stopped MongoDB command keeps the changes it already made, and Cassandra, ScyllaDB and Redis may still apply a cancelled write. If the connection drops, check the data before you retry on any database.
 - **The Windows installer is not signed.** Download it only from the [releases page](https://github.com/OutOfStack/rilo/releases/latest).
