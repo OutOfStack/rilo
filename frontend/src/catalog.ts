@@ -3,7 +3,7 @@ import type { app, engine } from './api'
 import { definitions, kindOf } from './complete'
 import type { Source } from './complete'
 import type { Engine } from './engines'
-import { $, btn, input, icon, escape as h, modal, openMenu, show } from './ui'
+import { $, btn, copyWithRetry, input, icon, escape as h, modal, openMenu, show } from './ui'
 
 const filter = input('filter'),
   tree = $('tree'),
@@ -225,10 +225,7 @@ export function catalog(
         h(text) +
         '</pre><button id="copy" class="primary push">Copy</button>',
     )
-    $('copy').onclick = async () => {
-      await api.Copy(text)
-      modal.close()
-    }
+    $('copy').onclick = () => copyWithRetry(() => api.Copy(text), 'schema', btn('copy'))
   }
   $('generate').onclick = async () => {
     const { o, d } = await inspect()

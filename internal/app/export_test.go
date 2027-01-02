@@ -7,7 +7,16 @@ import (
 	"time"
 
 	"github.com/outofstack/rilo/internal/engine"
+	"github.com/outofstack/rilo/internal/profiles"
 )
+
+// BeforeResolveForTest simulates a vault prompt during target resolution.
+func BeforeResolveForTest(a *App, wait func()) {
+	a.resolve = func(p profiles.Profile, password string) (profiles.Target, error) {
+		wait()
+		return a.store.Resolve(p, password)
+	}
+}
 
 // ExpireIdleForTest runs an idle sweep without sleeping.
 func ExpireIdleForTest(a *App, now time.Time) []string {

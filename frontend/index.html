@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/src/workspace.css" />
   <main>
     <header>
-      <button id="profile">
+      <button id="profile" title="Switch or manage connections" aria-haspopup="dialog">
         <span id="engine"></span><b id="alias">Connect</b><span id="database" class="muted"></span
         ><i data-i="down"></i>
       </button>
@@ -20,8 +20,12 @@
       <span id="guard" class="row guard"></span>
       <button id="reconnect" class="outline" hidden>Reconnect</button>
       <span class="push"></span><i class="sep"></i>
-      <button id="databaseInfo" disabled><i data-i="db"></i>Database info</button>
-      <button id="activity" disabled><i data-i="activity"></i>Activity</button>
+      <button id="databaseInfo" disabled aria-label="Database info" title="Database info">
+        <i data-i="db"></i><span>Database info</span>
+      </button>
+      <button id="activity" disabled aria-label="Activity" title="Activity">
+        <i data-i="activity"></i><span>Activity</span>
+      </button>
       <button id="settings" aria-label="Settings" title="Settings">
         <i data-i="settings"></i>
       </button>
@@ -29,11 +33,25 @@
     <aside>
       <div class="asidehead row">
         <span class="label">Databases</span>
-        <button id="addProfile" class="push" title="New connection" aria-label="New connection">
+        <button id="findProfile" class="push" title="Search connections" aria-label="Search connections" aria-haspopup="dialog">
+          <i data-i="search"></i>
+        </button>
+        <button id="addProfile" title="New connection" aria-label="New connection">
           <i data-i="plus"></i>
         </button>
       </div>
       <nav id="databases" aria-label="Saved databases"></nav>
+      <div
+        id="databaseSplit"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Databases height"
+        aria-controls="databases tree"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        tabindex="0"
+        title="Drag to resize Databases and Objects · Double-click to reset"
+      ></div>
       <div class="asidehead row">
         <span class="label">Objects</span
         ><button
@@ -69,26 +87,19 @@
     <article>
       <div id="tabBar">
         <div id="tabs"></div>
-        <button id="newTab" aria-label="New query"><i data-i="plus"></i></button>
+        <button id="moreTabs" popovertarget="tabList" hidden>
+          <i data-i="down"></i><span></span>
+        </button>
+        <button id="newTab" aria-label="New query" title="New query"><i data-i="plus"></i></button>
         <button id="closedTabs" aria-label="Closed tabs" title="Closed tabs">
           <i data-i="history"></i>
-        </button>
-        <button id="moreTabs" class="push" popovertarget="tabList" hidden>
-          <i data-i="down"></i><span></span>
         </button>
       </div>
       <div class="toolbar">
         <button class="primary" id="run">
           <i data-i="play"></i><span id="scope">Run selection</span><kbd id="runkey"></kbd>
         </button>
-        <button
-          class="primary"
-          id="script"
-          title="Run script preview"
-          aria-label="Run script preview"
-        >
-          <i data-i="down"></i>
-        </button>
+        <button class="primary" id="script" title="Preview the entire script">Script…</button>
         <button id="cancel" class="outline" hidden>Cancel</button
         ><span class="push muted" id="target"></span> <button id="commit" hidden>Commit</button
         ><button id="rollback" hidden>Rollback</button>
@@ -110,23 +121,39 @@
         <strong>Results</strong
         ><select id="sets" aria-label="Statement result" hidden></select
         ><button id="source" title="Return to source SQL"></button
-        ><span id="count" aria-live="polite"></span
-        ><button id="previousPage" aria-label="Previous rows" hidden><i data-i="left"></i></button
-        ><button id="nextPage" aria-label="Next rows" hidden><i data-i="right"></i></button
-        ><label
-          class="push row muted"
-          title="Rows kept from each result of the next run or page, up to 10,000"
-          >Row limit<input id="limit" type="number" min="1" max="10000" value="500" /></label
-        ><button id="exportData"><i data-i="download"></i>Export</button
-        ><button id="toggleResults" aria-label="Hide results" title="Hide results">
-          <i data-i="down"></i>
+        ><span id="count" aria-live="polite"></span>
+        <button id="copySelection" aria-controls="cellMenu" aria-expanded="false" hidden>
+          <span id="selection" aria-live="polite"></span><i data-i="down"></i>
         </button>
+        <div class="row" id="paging" hidden>
+          <button id="previousPage" aria-label="Previous rows" aria-describedby="pageHint">
+            <i data-i="left"></i>
+          </button>
+          <button id="nextPage" aria-label="Next rows" aria-describedby="pageHint">
+            <i data-i="right"></i>
+          </button>
+          <span id="rerun">Reruns query</span>
+          <span id="pageHint" role="tooltip"></span>
+        </div>
+        <div class="row push">
+          <div class="row muted" id="rowLimit">
+            <label for="limit">Row limit</label>
+            <input id="limit" type="number" min="1" max="10000" value="500" aria-describedby="limitHint" />
+            <span id="limitHint" role="tooltip">Applies to the next run or page in any tab. Enter 1–10,000 rows. Leave blank for 500.</span>
+          </div>
+          <button id="exportData"><i data-i="download"></i><span>Export</span></button>
+          <button id="toggleResults" aria-label="Hide results" title="Hide results">
+            <i data-i="down"></i>
+          </button>
+        </div>
+        <div id="pageError" class="error" role="alert"></div>
       </div>
       <div class="grid" id="grid" tabindex="0" aria-label="Query results"></div>
     </article>
     <footer>
       <span class="dot" id="dot"></span><span id="status">Disconnected</span
-      ><span class="push" id="saveState" role="status"></span><span id="position"></span
+      ><span id="notice" role="status"></span>
+      <span class="push" id="saveState" role="status"></span><span id="position"></span
       ><i class="sep"></i><button id="guide">Show usage guide</button
       ><button id="about">About</button>
     </footer>
@@ -141,6 +168,7 @@
     <h3 id="dbName"></h3>
     <button id="dbEdit">Edit connection…</button>
     <button id="dbCopy">Duplicate…</button>
+    <button id="dbDisconnect">Disconnect…</button>
     <button id="dbDelete" class="danger">Delete…</button>
     <p id="dbHint" class="note">Disconnect to edit or delete.</p>
   </div>
@@ -156,6 +184,7 @@
     <button id="copyCSV"></button>
     <button id="copyJSON"></button>
     <button id="copyInsert"></button>
+    <p class="note">Shift+Space selects a row. Shift+↑ or Shift+↓ extends the selection.</p>
   </div>
   <div id="actions" class="menu" popover>
     <h3 id="objectName"></h3>
@@ -167,7 +196,9 @@
   </div>
   <dialog id="modal" aria-labelledby="heading">
     <div class="row dialoghead">
+      <button id="back" aria-label="Back to connections" title="Back to connections (Esc)" hidden><i data-i="left"></i></button>
       <h2 id="heading"></h2>
+      <button id="new" class="primary push" hidden><i data-i="plus"></i>New connection</button>
       <button class="push" id="dismiss" aria-label="Close"><i data-i="x"></i></button>
     </div>
     <div id="body"></div>

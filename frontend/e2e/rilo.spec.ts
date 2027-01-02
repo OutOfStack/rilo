@@ -1,8 +1,8 @@
 // Every test ID matches a case in .agents/skills/ui-tests/SKILL.md.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as createTCPServer, type AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Locator, Page } from '@playwright/test'
@@ -43,7 +43,7 @@ async function script(page: Page, text: string) {
 
 /** Opens the context menu of a cell and chooses an item. */
 async function choose(page: Page, cell: string, item: string) {
-  await page.locator('#grid').getByRole('cell', { name: cell, exact: true }).click({
+  await page.getByRole('grid', { name: 'Query results' }).getByRole('gridcell', { name: cell, exact: true }).click({
     button: 'right',
   })
   await button(page.locator('#cellMenu'), item).click()
@@ -66,6 +66,7 @@ async function save(page: Page, engine: string, readOnly: boolean) {
 
 async function disconnect(page: Page) {
   await page.locator('#profile').click()
+  await button(dialog(page).locator('.row:has([aria-current=true])'), 'Disconnect…').click()
   await button(dialog(page), 'Disconnect').click()
 }
 
@@ -78,6 +79,12 @@ test.describe('Connections', () => {
     await expect(page.locator('#databaseInfo')).toBeDisabled()
     await button(page, 'Add a connection').click()
     const form = dialog(page)
+    const host = form.getByLabel('Host')
+    await expect(host).toHaveValue('')
+    await expect(host).toHaveAttribute('placeholder', 'e.g. 127.0.0.1')
+    await button(form, 'Test connection').click()
+    await expect(host).toBeFocused()
+    expect(await host.evaluate((el: HTMLInputElement) => el.validity.valueMissing)).toBe(true)
     await expect(form.getByLabel('Port')).toHaveValue('5432')
     await expect(form.getByLabel('Database')).toHaveValue('postgres')
     await expect(form.getByLabel('Use TLS')).toBeChecked()
@@ -91,19 +98,31 @@ test.describe('Connections', () => {
     const alias = form.getByLabel('Alias (optional)')
     await expect(alias).toHaveAttribute('placeholder', 'postgres @ 127.0.0.1')
     await expect(hint).toHaveText(/TLS is off.*Writes enabled/)
+    await page.emulateMedia({ colorScheme: 'light' })
+    const warnings = hint.locator('.danger')
+    await expect(warnings).toHaveCount(2)
+    await expect(warnings.first()).toHaveCSS('color', 'rgb(148, 44, 53)')
     await form.getByLabel('Use TLS').check()
     await expect(hint).not.toContainText('TLS is off')
     await form.getByLabel('Environment (optional)').selectOption('Prod')
     await expect(alias).toHaveAttribute('placeholder', 'Prod · R/O · postgres @ 127.0.0.1')
     await expect(form.getByLabel('Read-only mode')).toBeChecked()
     await expect(hint).toContainText('Writes and imports are blocked')
+    await expect(warnings).toHaveCount(0)
+    await form.getByLabel('Use TLS').uncheck()
+    await expect(warnings).toHaveText('TLS is off. Traffic is unencrypted.')
+    await form.getByLabel('Use TLS').check()
     await form.getByLabel('Read-only mode').uncheck()
-    await expect(hint).toContainText('Writes enabled')
+    await expect(warnings).toContainText('Writes enabled')
+    await expect(warnings).toHaveCSS('color', 'rgb(148, 44, 53)')
     await expect(alias).toHaveAttribute('placeholder', 'Prod · postgres @ 127.0.0.1')
     await form.getByLabel('Use TLS').uncheck()
     await button(form, 'Save & connect').click()
     await expect(page.locator('#environment')).toHaveText('PROD')
     await expect(page.locator('#guard')).toHaveText('Writes enabled')
+    await expect(page.locator('#guard')).toHaveCSS('color', 'rgb(148, 44, 53)')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(page.locator('#guard')).toHaveCSS('color', 'rgb(246, 166, 171)')
     await expect(page.locator('#databases').getByLabel('Read-only')).toHaveCount(0)
     await disconnect(page)
     await button(page, 'Reconnect').click()
@@ -162,7 +181,7 @@ test.describe('Connections', () => {
     await alias.fill('Two')
     await button(dialog(page), 'Save').click()
     await expect(page.locator('#databases .name')).toHaveText(['One', 'Two'])
-    await dialog(page).locator('.list button', { hasText: 'Two' }).click()
+    await button(dialog(page).locator('.list .row', { hasText: 'Two' }), 'Edit…').click()
     await button(dialog(page), 'Delete').click()
     await button(dialog(page), 'Delete connection').click()
     await expect(page.locator('#databases .name')).toHaveText(['One'])
@@ -305,6 +324,170 @@ test.describe('Connections', () => {
     await expect(page.locator('#status')).toContainText('PostgreSQL')
   })
 
+  test('CON-16 switch and disconnect aliased databases without losing the target', async ({ page, rilo }) => {
+    const alias = 'Orders - North America - Production'
+    await connect(page, rilo, { alias, environment: 'Prod' })
+    await connect(page, rilo, { alias: 'Orders - North America - Preview', environment: 'Test' })
+    const row = page.locator('#databases button').first()
+    const height = (await row.boundingBox())!.height
+    await page.keyboard.press('Tab')
+    await row.focus()
+    await expect(row).toHaveAttribute('title', /Production.*127\.0\.0\.1/)
+    expect(await row.evaluate((el) => getComputedStyle(el, '::after').content)).toContain('Production')
+    expect((await row.boundingBox())!.height).toBe(height)
+    await expect(row.locator('.badge')).toHaveCSS('font-size', '11px')
+    await expect(row.locator('.tag')).toHaveCSS('font-size', '11px')
+    await expect(row.locator('.name span')).toHaveText(['Orders', 'North America'])
+    expect(await row.locator('.name span').last().evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await expect(page.locator('#databases .name').nth(1).locator('span')).toHaveText(['Orders', 'North America', 'Preview'])
+    await expect(page.locator('#databases').getByLabel('Writes enabled')).toBeVisible()
+    await page.locator('#databases button').nth(1).click()
+    await expect(dialog(page)).toBeHidden()
+    await page.locator('#profile').click()
+    await expect(dialog(page).getByText(/Writes enabled/)).toBeVisible()
+    await dialog(page).locator('.list button', { hasText: alias }).click()
+    await expect(page.locator('#alias')).toHaveText(alias)
+    const preview = page.locator('#databases button').nth(1)
+    await preview.click({ button: 'right' })
+    await button(page.locator('#dbMenu'), 'Disconnect…').click()
+    await expect(dialog(page).locator('.target .tag')).toHaveText('TEST')
+    await button(dialog(page), 'Disconnect').click()
+    await expect(page.locator('#environment')).toHaveText('PROD')
+    await preview.click()
+    await expect(dialog(page).locator('.target .tag')).toHaveText('TEST')
+    const warning = dialog(page).getByText('Writes enabled', { exact: true })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(warning).toHaveCSS('color', 'rgb(148, 44, 53)')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(warning).toHaveCSS('color', 'rgb(246, 166, 171)')
+  })
+
+  test('CON-17 changing engines restores fields but not the password', async ({ page, rilo }) => {
+    const form = await fillConnection(page, rilo, { alias: 'Staging', database: 'template1' })
+    const kind = form.getByLabel('Engine')
+    await kind.selectOption('SQLite')
+    await form.getByLabel('Database file').fill('sample.db')
+    await kind.selectOption('PostgreSQL')
+    await expect(form.locator('#host')).toHaveValue('127.0.0.1')
+    await expect(form.locator('#port')).toHaveValue(String(rilo.server.port))
+    await expect(form.locator('#db')).toHaveValue('template1')
+    await expect(form.locator('#user')).toHaveValue('postgres')
+    await expect(form.locator('#password')).toHaveValue('')
+    await expect(form.locator('#tls')).not.toBeChecked()
+    await kind.selectOption('SQLite')
+    await expect(form.getByLabel('Database file')).toHaveValue('sample.db')
+  })
+
+  test('CON-18 cancels a test or connection and retries a saved profile', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'Current' })
+    let attempts = 0
+    const server = createTCPServer((socket) => {
+      attempts++
+      socket.on('error', () => {})
+      socket.resume()
+      if (attempts === 3) socket.destroy()
+    })
+    await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
+    try {
+      const port = (server.address() as AddressInfo).port
+      const form = await fillConnection(page, rilo, { alias: 'Slow', port })
+      await button(form, 'Test connection').click()
+      await expect.poll(() => attempts).toBe(1)
+      await expect(feedback(page)).toContainText('timeout')
+      await page.keyboard.press('Escape')
+      await expect(feedback(page)).toContainText('connection attempt cancelled', { timeout: 5000 })
+      await expect(page.locator('#databases .name')).toHaveText(['Current'])
+      await button(form, 'Save & connect').click()
+      await expect.poll(() => attempts).toBe(2)
+      await button(form, 'Cancel').click()
+      await expect(feedback(page)).toContainText('Profile saved. Couldn’t connect — connection attempt cancelled')
+      await button(form, 'Retry connection').click()
+      await expect.poll(() => attempts).toBe(3)
+      await expect(feedback(page)).toContainText('Profile saved. Couldn’t connect — connection failed')
+      await expect(page.locator('#databases .name')).toHaveText(['Current', 'Slow'])
+      await button(form, 'Close').click()
+      expect(await value(page, 'SELECT 42')).toBe('42')
+    } finally {
+      server.close()
+    }
+  })
+
+  test('CON-19 the picker holds its actions still while profiles scroll', async ({ page, rilo }) => {
+    await page.setViewportSize({ width: 820, height: 620 })
+    await connect(page, rilo, { alias: 'Production', environment: 'Prod' })
+    for (let i = 0; i < 11; i++) {
+      const form = await fillConnection(page, rilo, { alias: 'Test ' + i, environment: 'Test' })
+      await button(form, 'Save').click()
+      await expect(page.locator('#profiles')).toBeVisible()
+      if (i !== 10) await button(dialog(page), 'Close').click()
+    }
+    const profiles = page.locator('#profiles')
+    for (const selector of ['.tag', 'button:nth-child(2)', 'button:nth-child(3)']) {
+      const edges = await profiles.locator(selector).evaluateAll((els) =>
+        els.map((el) => Math.round(el.getBoundingClientRect().right)),
+      )
+      expect(edges).toHaveLength(12)
+      expect(new Set(edges).size).toBe(1)
+    }
+    await profiles.locator('.row').last().scrollIntoViewIfNeeded()
+    await expect(page.locator('#new')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('#dismiss')).toBeInViewport({ ratio: 1 })
+    const search = dialog(page).getByRole('searchbox', { name: 'Search connections' })
+    const top = (await search.boundingBox())!.y
+    await search.fill('unknown profile')
+    const empty = profiles.getByRole('status')
+    await expect(empty).toHaveText('No matching connections. Try another name, database or host.')
+    const box = (await search.boundingBox())!
+    expect((await empty.boundingBox())!.y - box.y - box.height).toBeLessThan(20)
+    expect((await search.boundingBox())!.y).toBeCloseTo(top, 0)
+    await search.fill('127.0.0.1')
+    await expect(empty).toBeHidden()
+    await expect(profiles.locator('.row:visible')).toHaveCount(12)
+    await search.fill('postgres')
+    await expect(profiles.locator('.row:visible')).toHaveCount(12)
+    await search.fill('test ')
+    const names = profiles.locator('.row:visible button:first-child')
+    await expect(names).toHaveCount(11)
+    await search.press('ArrowDown')
+    await expect(names.first()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(names.nth(1)).toBeFocused()
+    await expect(names.nth(1)).toContainText('127.0.0.1:' + rilo.server.port)
+    await expect(page.locator('#profileHint')).toContainText('postgres @ 127.0.0.1:')
+    await page.keyboard.press('ArrowUp')
+    await expect(names.first()).toBeFocused()
+    await names.last().focus()
+    const offset = await profiles.evaluate((el) => el.scrollTop)
+    expect(offset).toBeGreaterThan(0)
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#heading')).toHaveText('Edit connection')
+    await page.locator('#name').fill('Unsaved edit')
+    await button(dialog(page), 'Delete').click()
+    await expect(button(dialog(page), 'Back to edit connection')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#name')).toHaveValue('Unsaved edit')
+    await expect(button(dialog(page), 'Delete')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(names.last()).toBeFocused()
+    expect(await profiles.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, 0)
+    await expect(search).toHaveValue('test ')
+    await button(profiles.locator('.row').last(), 'Duplicate').click()
+    await button(dialog(page), 'Back to connections').click()
+    await expect(names.last()).toBeFocused()
+    await page.locator('#new').click()
+    await expect(page.locator('#heading')).toHaveText('New connection')
+    await page.keyboard.press('Escape')
+    await expect(search).toBeFocused()
+    await expect(search).toHaveValue('test ')
+    await button(dialog(page), 'Close').click()
+    await button(page, 'Search connections').click()
+    await expect(search).toBeFocused()
+    await search.fill('Test 10')
+    await search.press('Enter')
+    await expect(page.locator('#heading')).toHaveText('Connect to Test 10')
+  })
+
   test('CON-10 idle_timeout_minutes disconnects an idle database', async ({ page, rilo }) => {
     test.setTimeout(150_000)
     await saveWithOptions(page, rilo, 'idle_timeout_minutes = 1')
@@ -407,9 +590,12 @@ test.describe('Queries', () => {
   })
 
   test('SQL-03 previews and runs a whole script', async ({ page, rilo }) => {
-    await connect(page, rilo)
+    await connect(page, rilo, { alias: 'Orders', environment: 'Prod', readOnly: false })
     await write(page, 'SELECT 1 AS a;\nSELECT 2 AS b;')
-    await button(page, 'Run script preview').click()
+    await button(page, 'Script…').click()
+    await expect(dialog(page).locator('.target')).toContainText('PROD')
+    await expect(dialog(page).locator('.target')).toContainText('127.0.0.1:' + rilo.server.port)
+    await expect(dialog(page)).toContainText('Writes enabled')
     await expect(dialog(page).locator('pre')).toHaveText('SELECT 1 AS a;\nSELECT 2 AS b;')
     await button(dialog(page), 'Run script').click()
     const sets = page.getByLabel('Statement result')
@@ -498,7 +684,12 @@ test.describe('Queries', () => {
     await expect(page.locator('#grid')).toHaveText('Waiting for the database…')
     // Give the server time to start the statement.
     await page.waitForTimeout(1000)
-    await button(page, 'Cancel').click()
+    const pending = await button(page, 'Cancel').evaluate((el: HTMLButtonElement) => {
+      el.click()
+      el.click()
+      return { disabled: el.disabled, scope: document.querySelector('#scope')!.textContent }
+    })
+    expect(pending).toEqual({ disabled: true, scope: 'Cancelling…' })
     await expect(alert(page)).toHaveText('Statement cancelled by PostgreSQL.')
     expect(await value(page, 'SELECT 1;')).toBe('1')
   })
@@ -514,6 +705,9 @@ test.describe('Queries', () => {
     await connect(page, rilo)
     const limit = page.getByLabel('Row limit')
     const count = page.locator('#count')
+    await limit.focus()
+    await expect(limit).toHaveAccessibleDescription(/next run or page in any tab/)
+    await expect(page.locator('#limitHint')).toBeVisible()
     await expect(limit).toHaveValue('500')
     await run(page, 'SELECT * FROM generate_series(1, 501);')
     await expect(count).toHaveText(/^500 rows · \d+ ms · Preview limited$/)
@@ -522,12 +716,15 @@ test.describe('Queries', () => {
     await page.locator('#run').click()
     await expect(count).toHaveText(/^501 rows · \d+ ms$/)
     await limit.fill('99999')
+    await limit.press('Tab')
+    await expect(page.locator('#notice')).toHaveText('Row limit adjusted to 10000')
     await run(page, 'SELECT * FROM generate_series(1, 20000);')
     await expect(limit).toHaveValue('10000')
     await expect(count).toHaveText(/^10000 rows · \d+ ms · Preview limited$/)
     await limit.fill('')
     await limit.press('Tab')
     await expect(limit).toHaveValue('500')
+    await expect(page.locator('#notice')).toHaveText('Row limit adjusted to 500')
   })
 
   test('SQL-12 distinguishes NULL and escapes HTML', async ({ page, rilo }) => {
@@ -551,7 +748,17 @@ test.describe('Queries', () => {
       await expect(dialog(page)).toContainText('3 rows.')
       await button(dialog(page), format).click()
       await expect.poll(() => existsSync(file) && readFileSync(file, 'utf8')).toBe(content)
+      await expect(page.locator('#notice')).toHaveText('3 rows exported to ' + format)
     }
+    rilo.pick('')
+    await button(page, 'Export').click()
+    await button(dialog(page), 'CSV').click()
+    await expect(page.locator('#notice')).toBeEmpty()
+    rilo.pick(join(rilo.dir, 'CSV', 'blocked.csv'))
+    await button(page, 'Export').click()
+    await button(dialog(page), 'CSV').click()
+    await expect(page.locator('#heading')).toHaveText('Request failed')
+    await expect(page.locator('#notice')).toBeEmpty()
   })
 
   test('SQL-17 exports all rows of a limited result', async ({ page, rilo }) => {
@@ -568,8 +775,13 @@ test.describe('Queries', () => {
     await expect(page.locator('#count')).toContainText('500 rows')
     // The export uses the query that ran and the session of the tab.
     await write(page, 'SELECT edited')
-    await button(page, 'Export').click()
+    await page.locator('#grid tbody td').first().click()
+    await button(page, 'Export displayed').click()
     await expect(dialog(page)).toContainText('500 rows from a limited preview.')
+    await all.check()
+    await expect(page.locator('#exportScope')).toContainText('Your selection does not limit the export')
+    await all.uncheck()
+    await expect(page.locator('#exportScope')).toContainText('1 selected. Export includes all 500 displayed rows')
     await all.check()
     await button(dialog(page), 'CSV').click()
     await expect(dialog(page)).toContainText('12000 rows exported to')
@@ -627,6 +839,11 @@ test.describe('Queries', () => {
     await run(page, 'CREATE TEMP TABLE mine AS SELECT generate_series(1, 1200) AS n;')
     await run(page, 'SELECT n FROM mine ORDER BY n;')
     await expect(previous).toBeDisabled()
+    await expect(page.locator('#rerun')).toBeVisible()
+    await page.keyboard.press('Tab')
+    await next.focus()
+    await expect(page.locator('#pageHint')).toBeVisible()
+    await expect(next).toHaveAccessibleDescription(/rows can repeat or be missing/)
     // The pages come from the query that ran, in the session of the tab.
     await write(page, 'SELECT edited')
     await next.click()
@@ -650,15 +867,55 @@ test.describe('Queries', () => {
       page,
       'INSERT INTO rilo_ui.items SELECT n, n FROM generate_series(10, 999) n RETURNING id;',
     )
+    const grid = page.locator('#grid')
+    await grid.locator('tbody tr').nth(450).scrollIntoViewIfNeeded()
+    const offset = await grid.evaluate((el) => el.scrollTop)
+    expect(offset).toBeGreaterThan(0)
     await next.click()
-    await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    const pageError = page.locator('#pageError')
+    await expect(pageError).toContainText('Couldn’t load the page. Still showing 500 rows. Read-only mode blocks writes')
+    await expect(pageError).toBeInViewport({ ratio: 1 })
+    expect(await grid.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, 0)
     await expect(page.locator('#grid tbody tr')).toHaveCount(500)
+    await button(page, 'Hide results').click()
+    await expect(pageError).toBeInViewport({ ratio: 1 })
+    await button(page, 'Show results').click()
     expect(await value(page, 'SELECT count(*) FROM rilo_ui.items;')).toBe('993')
+    await expect(pageError).toBeEmpty()
 
     await run(page, 'BEGIN;')
     await run(page, 'SELECT generate_series(1, 501);')
     await expect(next).toBeDisabled()
-    await expect(next).toHaveAttribute('title', /outside a transaction/)
+    await expect(next).toHaveAccessibleDescription(/outside a transaction/)
+    await next.hover()
+    await expect(page.locator('#pageHint')).toHaveText(/outside a transaction/)
+    await expect(page.locator('#rerun')).toBeHidden()
+    await run(page, 'ROLLBACK;')
+    await run(page, 'SELECT generate_series(1, 501);')
+    await disconnect(page)
+    await expect(next).toHaveAccessibleDescription(/Reconnect and run the original query again/)
+    await button(page, 'Export').click()
+    await expect(dialog(page)).toContainText('Reconnect and run the original query again.')
+  })
+
+  test('SQL-19 retries the same selection and format after clipboard failure', async ({ page, rilo }) => {
+    await connect(page, rilo)
+    await run(page, 'SELECT generate_series(1, 4) AS id;')
+    const sink = join(rilo.dir, 'dialog.copied')
+    mkdirSync(sink)
+    await page.locator('#grid tbody tr').nth(1).locator('td').nth(1).click()
+    await page.keyboard.press('Shift+ArrowDown')
+    await button(page, 'Copy 2 rows').click()
+    await button(page, 'Copy 2 rows as CSV').click()
+    await expect(dialog(page)).toContainText('Couldn’t copy 2 rows as CSV')
+    await expect(dialog(page)).toContainText('Clipboard unavailable')
+    const retry = button(dialog(page), 'Retry copy')
+    await expect(retry).toBeFocused()
+    rmdirSync(sink)
+    await retry.click()
+    await expect(dialog(page)).toBeHidden()
+    expect(rilo.copied()).toBe('id\n2\n3\n')
+    await expect(page.locator('#notice')).toHaveText('Copied 2 rows as CSV')
   })
 
   test('SQL-15 copies values and selected rows', async ({ page, rilo }) => {
@@ -674,13 +931,25 @@ test.describe('Queries', () => {
     await page.keyboard.press('Escape')
 
     const numbers = page.locator('#grid tbody td:first-child')
-    const selected = page.locator('#grid tr[aria-selected=true]')
+    const result = page.getByRole('grid', { name: 'Query results' })
+    await expect(result).toHaveAttribute('aria-multiselectable', 'true')
+    const selected = result.getByRole('row', { selected: true })
     await numbers.nth(0).click()
     await numbers.nth(2).click({ modifiers: ['Shift'] })
     await expect(selected).toHaveCount(3)
     await numbers.nth(1).click({ modifiers: ['ControlOrMeta'] })
     await expect(selected).toHaveCount(2)
-    await choose(page, 'bolt', 'Copy 2 rows as JSON Lines')
+    const copy = button(page, 'Copy 2 rows')
+    await copy.press('Enter')
+    await expect(copy).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('#cellMenu button:visible')).toHaveText([
+      'Copy 2 rows as CSV', 'Copy 2 rows as JSON Lines', 'Copy 2 rows as INSERT',
+    ])
+    await page.keyboard.press('ArrowDown')
+    await expect(button(page, 'Copy 2 rows as JSON Lines')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#notice')).toHaveText('Copied 2 rows as JSON Lines')
+    await expect(copy).toHaveAttribute('aria-expanded', 'false')
     await expect
       .poll(() => rilo.copied())
       .toBe('{"id":"1","name":"bolt","note":null}\n{"id":"3","name":"gear","note":"=1+1"}\n')
@@ -785,6 +1054,35 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     await save(page, 'SQLite', readOnly)
   }
 
+  test('LITE-06 connection search puts aliases first and explains file matches', async ({ page, rilo }) => {
+    for (const [name, path] of [
+      ['Inventory', join(rilo.dir, 'orders.db')],
+      ['Analytics', join(rilo.dir, 'orders', 'sales.db')],
+      ['Orders', join(rilo.dir, 'shop.db')],
+    ]) {
+      const editor = await form(page)
+      await editor.getByLabel('Database file').fill(path)
+      await editor.getByLabel('Alias (optional)').fill(name)
+      await button(editor, 'Save').click()
+      await expect(page.locator('#profiles')).toBeVisible()
+      if (name !== 'Orders') await button(dialog(page), 'Close').click()
+    }
+    const search = dialog(page).getByRole('searchbox')
+    const rows = page.locator('#profiles .row:visible')
+    await search.fill('ORDERS')
+    await expect(rows.locator('b')).toHaveText(['Orders', 'Inventory', 'Analytics'])
+    await expect(rows.nth(1).locator('.match')).toHaveText('orders.db')
+    await expect(rows.nth(2).locator('.match')).toHaveText(join(rilo.dir, 'orders', 'sales.db'))
+    await search.press('ArrowDown')
+    await expect(rows.first().locator('button').first()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.nth(1).locator('button').first()).toBeFocused()
+    await search.fill('')
+    await expect(rows.locator('b')).toHaveText(['Inventory', 'Analytics', 'Orders'])
+    await expect(rows.locator('.match')).toHaveCount(0)
+    await expect(rows.nth(1).locator('small')).toHaveText('sales.db · Read-only')
+  })
+
   test('LITE-01 picks a file, tests it and connects without a password', async ({ page, rilo }) => {
     const file = database(rilo)
     const editor = await form(page)
@@ -796,6 +1094,10 @@ INSERT INTO items VALUES (1, 'bolt', NULL), (2, 'nut', x'00ff');`)
     rilo.pick(file)
     await button(editor, 'Choose file…').click()
     await expect(editor.getByLabel('Database file')).toHaveValue(file)
+    await expect(editor.locator('#fileName')).toHaveText('shop.db')
+    await editor.locator('#db').fill('C:\\' + 'very-long-directory\\'.repeat(4) + 'report.db')
+    await expect(editor.locator('#fileName')).toHaveText('report.db')
+    await editor.locator('#db').fill(file)
     await expect(editor.getByLabel('Alias (optional)')).toHaveAttribute(
       'placeholder',
       'R/O · shop.db',
@@ -1204,11 +1506,17 @@ test.describe('MongoDB', () => {
       'Copy document as JSON Lines',
     ])
     await page.keyboard.press('Escape')
+    await page.locator('#grid tbody td').nth(1).click()
+    await page.keyboard.press('Control+a')
+    await button(page, 'Copy 2 documents').click()
+    await expect(page.locator('#cellMenu button:visible')).toHaveText(['Copy 2 documents as JSON Lines'])
+    await page.keyboard.press('Escape')
     await page.locator('#exportData').click()
     await expect(button(dialog(page), 'CSV')).toHaveCount(0)
     const file = join(rilo.dir, 'items.jsonl')
     rilo.pick(file)
     await button(dialog(page), 'JSON Lines').click()
+    await expect(page.locator('#notice')).toHaveText('2 documents exported to items.jsonl')
     await expect(() =>
       expect(readFileSync(file, 'utf8')).toBe(
         '{"_id":1,"name":"bolt","big":9007199254740993,"note":null}\n{"_id":2,"name":"nut; it\'s }"}\n',
@@ -1371,11 +1679,11 @@ CREATE MATERIALIZED VIEW names AS SELECT name, id, "Day" FROM items
     const editor = await form(page, cassandra)
     await editor.locator('#password').fill('wrong')
     await button(editor, 'Save & connect').click()
-    await expect(feedback(page)).toHaveText('authentication failed')
+    await expect(feedback(page)).toHaveText('Profile saved. Couldn’t connect — authentication failed Retry connection')
     await editor.locator('#password').fill(cassandra.password)
     await editor.getByLabel('Keyspace').fill('missing')
     await button(editor, 'Save & connect').click()
-    await expect(feedback(page)).toHaveText('keyspace does not exist')
+    await expect(feedback(page)).toHaveText('Profile saved. Couldn’t connect — keyspace does not exist Retry connection')
     await editor.getByLabel('Use TLS').check()
     await button(editor, 'Save & connect').click()
     await expect(feedback(page)).toContainText('Check host, port and Use TLS')
@@ -1748,12 +2056,12 @@ CREATE FUNCTION twice(x INT) RETURN INT AS BEGIN RETURN x * 2; END;`,
     await editor.locator('#password').fill('wrong')
     await button(editor, 'Save & connect').click()
     await expect(feedback(page)).toHaveText(
-      'authentication failed (28000). Check credentials and access rules',
+      'Profile saved. Couldn’t connect — authentication failed (28000). Check credentials and access rules Retry connection',
     )
     await editor.locator('#password').fill(vertica.password)
     await editor.getByLabel('Database').fill('missing')
     await button(editor, 'Save & connect').click()
-    await expect(feedback(page)).toHaveText('database does not exist')
+    await expect(feedback(page)).toHaveText('Profile saved. Couldn’t connect — database does not exist Retry connection')
     await expect(page.locator('#status')).toHaveText('Disconnected')
   })
 
@@ -2009,6 +2317,7 @@ CREATE TYPE rilo_ui.mood AS ENUM ('sad', 'ok');`,
     await expect(dialog(page).locator('tbody tr', { hasText: 'Rilo' }).first()).toBeVisible()
     // Rilo's own session is always 0 seconds in its state, but not connected for 0 seconds.
     await expect(dialog(page).locator('thead')).toContainText(/connected.*state.*in state/)
+    await expect(dialog(page).locator('th button')).toHaveCount(0)
     await expect(async () => {
       await button(dialog(page), 'Refresh').click()
       const own = dialog(page).locator('tbody tr', { hasText: 'active' }).first()
@@ -2038,6 +2347,7 @@ CREATE TYPE rilo_ui.mood AS ENUM ('sad', 'ok');`,
     await expect(part('Database').first().locator('tbody')).toContainText(/postgres.*UTF8.*[kM]B/)
     await expect(part('Extensions').locator('tbody')).toContainText('plpgsql')
     await expect(part('Roles').locator('tbody')).toContainText(/postgres.*yes.*SUPERUSER/)
+    await expect(dialog(page).locator('th button')).toHaveCount(0)
   })
 
   test('OBJ-08 Import CSV appends rows, or none if the file is wrong', async ({ page, rilo }) => {
@@ -2072,6 +2382,7 @@ CREATE TYPE rilo_ui.mood AS ENUM ('sad', 'ok');`,
 })
 
 test.describe('Tabs, drafts and settings', () => {
+  const closeActive = (page: Page) => button(page.locator('#tabs .active'), /^Close tab /).click()
   const pid = 'SELECT pg_backend_pid();'
   const saved = (dir: string) =>
     readdirSync(dir).map((name) => readFileSync(join(dir, name), 'utf8'))
@@ -2090,16 +2401,104 @@ test.describe('Tabs, drafts and settings', () => {
     // A tab names its engine, and its environment or else its host.
     await expect(tab(page, 'First').first()).toHaveText('PG First · 127.0.0.1 · Query 1')
     await expect(tab(page, 'Second')).toHaveText('PG Second TEST · Query 3')
+    const current = page.locator('#tabs button[aria-current=true]')
+    await expect(current).toContainText('Query 3')
+    await expect(button(tab(page, 'Second'), 'Close tab Query 3 · Second')).toBeVisible()
     expect(await value(page, 'SELECT current_database();')).toBe('template1')
     expect(new Set([first, second, third]).size).toBe(3)
     await expect(page.locator('#databases .connected')).toHaveCount(2)
     await page.locator('#databases button', { hasText: 'First' }).click()
     await expect(page.locator('#alias')).toHaveText('First')
+    await expect(current).toContainText('Query 2')
     expect(await rows(page)).toEqual([[second]])
     await tab(page, 'First').first().getByRole('button').first().click()
     expect(await rows(page)).toEqual([[first]])
     expect(await value(page, pid)).toBe(first)
     expect(await value(page, 'SELECT current_database();')).toBe('postgres')
+  })
+
+  test('TAB-06 keeps keyboard selection and scroll per result until a new run', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'Orders' })
+    await script(page, 'SELECT generate_series(1, 500); SELECT generate_series(1, 5);')
+    const sets = page.locator('#sets')
+    await sets.selectOption('0')
+    const grid = page.locator('#grid')
+    const selected = grid.locator('tr[aria-selected=true] td:first-child')
+    await grid.locator('tbody tr').nth(299).locator('td').nth(1).click()
+    await page.keyboard.press('Shift+Space')
+    await expect(selected).toHaveText(['300'])
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(selected).toHaveCSS('color', 'rgb(86, 97, 118)')
+    await expect(grid.locator('th span').first()).toHaveCSS('color', 'rgb(96, 109, 132)')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(selected).toHaveCSS('color', 'rgb(157, 168, 189)')
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(selected).toHaveText(['300', '301'])
+    await expect(button(page, 'Copy 2 rows')).toBeVisible()
+    await button(page, 'Export displayed').click()
+    await expect(dialog(page)).toContainText('2 selected. Export includes all 500 displayed rows')
+    await button(dialog(page), 'Close').click()
+    await page.locator('#toggleResults').press('Tab')
+    await page.keyboard.press('Shift+ArrowUp')
+    await expect(selected).toHaveText(['300'])
+    const offset = () => grid.evaluate((el) => el.scrollTop)
+    const top = await offset()
+    expect(top).toBeGreaterThan(0)
+    await sets.selectOption('1')
+    await expect(selected).toHaveCount(0)
+    await sets.selectOption('0')
+    expect(await offset()).toBe(top)
+    await connect(page, rilo, { alias: 'Inventory' })
+    await button(page, 'Hide results').click()
+    await page.locator('#databases button', { hasText: 'Orders' }).click()
+    await button(page, 'Show results').click()
+    await expect(selected).toHaveText(['300'])
+    expect(await offset()).toBe(top)
+    await page.locator('#toggleResults').press('Tab')
+    await expect(grid.locator('tbody tr').nth(299).locator('td').nth(1)).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    const cell = grid.locator('tbody tr').nth(300).locator('td').nth(1)
+    await expect(cell).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(cell).toBeFocused()
+    await expect(selected).toHaveCount(0)
+    await expect(page.locator('#selection')).toBeEmpty()
+    await page.keyboard.press('Shift+Tab')
+    const all = button(grid, 'Select all displayed rows')
+    await expect(all).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(selected).toHaveCount(500)
+    await expect(all).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Enter')
+    await expect(selected).toHaveCount(0)
+    await page.keyboard.press('Tab')
+    await expect(cell).toBeFocused()
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(selected).toHaveText(['301', '302'])
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Control+a')
+    await expect(selected).toHaveCount(500)
+    await page.keyboard.press('Escape')
+    await expect(selected).toHaveCount(0)
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(page.locator('#toggleResults')).toBeFocused()
+    await run(page, 'SELECT generate_series(1, 500);')
+    await expect(selected).toHaveCount(0)
+    expect(await offset()).toBe(0)
+    await page.locator('#toggleResults').focus()
+    await grid.evaluate((el) => {
+      el.scrollTop = 199 * el.querySelector('tbody tr')!.getBoundingClientRect().height
+    })
+    await page.keyboard.press('Tab')
+    await expect(grid.locator('tbody tr').nth(199).locator('td').nth(1)).toBeFocused()
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(selected).toHaveText(['200', '201'])
+    await page.keyboard.press('Escape')
+    await grid.locator('tbody tr').nth(5).locator('td').first().click()
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(selected).toHaveText(['6', '7'])
   })
 
   test('TAB-02 closing a tab confirms and rolls back its transaction', async ({ page, rilo }) => {
@@ -2108,16 +2507,16 @@ test.describe('Tabs, drafts and settings', () => {
     await button(page, 'New query').click()
     await run(page, 'BEGIN;')
     await run(page, 'DELETE FROM rilo_ui.items;')
-    await button(tab(page, 'TX'), 'Close tab').click()
+    await button(tab(page, 'TX'), /^Close tab /).click()
     await expect(dialog(page)).toContainText('The open transaction in this tab will roll back')
     await button(dialog(page), 'Close').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(2)
-    await button(tab(page, 'TX'), 'Close tab').click()
+    await button(tab(page, 'TX'), /^Close tab /).click()
     await button(dialog(page), 'Roll back and close').click()
     await expect(page.locator('#tabs .tab')).toHaveCount(1)
     expect(await value(page, 'SELECT count(*) FROM rilo_ui.items;')).toBe('3')
     await button(page, 'New query').click()
-    await button(page.locator('#tabs .active'), 'Close tab').click()
+    await closeActive(page)
     await expect(page.locator('#tabs .tab')).toHaveCount(1)
     await expect(dialog(page)).toBeHidden()
   })
@@ -2133,7 +2532,8 @@ test.describe('Tabs, drafts and settings', () => {
     await expect(page.locator('#tabs .active')).toContainText('Query 12')
     const hidden = 12 - (await shown.count())
     expect(hidden).toBeGreaterThan(0)
-    await expect(more).toHaveText(String(hidden))
+    await expect(more).toHaveText(hidden + ' more')
+    await expect(page.locator('#tabs + #moreTabs')).toBeVisible()
     // The row cannot scroll, so no tab may be cut off.
     expect(
       await page.locator('#tabs').evaluate((el) => {
@@ -2156,7 +2556,7 @@ test.describe('Tabs, drafts and settings', () => {
     await expect.poll(() => shown.count()).toBeLessThan(before)
     await page.setViewportSize({ width: 1280, height: 840 })
     await expect(shown).toHaveCount(before)
-    while (await more.isVisible()) await button(page.locator('#tabs .active'), 'Close tab').click()
+    while (await more.isVisible()) await closeActive(page)
     await expect(shown).toHaveCount(await page.locator('#tabs .tab').count())
   })
 
@@ -2171,6 +2571,7 @@ test.describe('Tabs, drafts and settings', () => {
     await page.keyboard.press('Enter')
     await expect(dialog(page)).toBeHidden()
     await expect(active()).toContainText('· Sales: May/June')
+    await expect(button(active(), 'Close tab Sales: May/June · Names')).toBeVisible()
     await button(page, 'New query').click()
     await active().click({ button: 'right' })
     await button(page.locator('#tabMenu'), 'Close').click()
@@ -2195,18 +2596,17 @@ test.describe('Tabs, drafts and settings', () => {
   test('TAB-05 closed tabs can be found, reopened and deleted', async ({ page, rilo }) => {
     await seed(page, rilo)
     await connect(page, rilo, { alias: 'First' })
-    const closeActive = () => button(page.locator('#tabs .active'), 'Close tab').click()
     const list = page.locator('#closedList')
     const items = list.locator('.list .row')
     // An unused starter query and a preview are not worth keeping.
     await button(page, 'New query').click()
-    await closeActive()
+    await closeActive(page)
     await page.keyboard.press('Control+p')
     await page.keyboard.insertText('rilo_ui.items')
     await page.getByRole('button', { name: 'items, table' }).dblclick()
     await expect(page.locator('#tabs .tab')).toHaveCount(2)
     await expect(page.locator('#count')).toHaveText(/3 rows/)
-    await closeActive()
+    await closeActive(page)
     await button(page, 'Closed tabs').click()
     await expect(list).toHaveText('Tabs with SQL appear here after you close them.')
     await button(dialog(page), 'Close').click()
@@ -2219,7 +2619,7 @@ test.describe('Tabs, drafts and settings', () => {
       await slow
       await route.continue()
     })
-    await closeActive()
+    await closeActive(page)
     await expect(page.locator('#tabs .tab')).toHaveCount(0)
     answer()
     await connect(page, rilo, { alias: 'Second' })
@@ -2227,7 +2627,7 @@ test.describe('Tabs, drafts and settings', () => {
     await page.locator('#tabs .active').getByRole('button').first().dblclick()
     await dialog(page).getByLabel('Name').fill('Stock report')
     await button(dialog(page), 'Rename').click()
-    await closeActive()
+    await closeActive(page)
 
     // Opening a database without tabs offers its closed ones first.
     await page.locator('#databases button', { hasText: 'Second' }).click()
@@ -2260,7 +2660,7 @@ test.describe('Tabs, drafts and settings', () => {
     // A tab whose SQL cannot be kept stays open.
     rmSync(closed, { recursive: true })
     writeFileSync(closed, '')
-    await closeActive()
+    await closeActive(page)
     await expect(dialog(page)).toContainText('closed')
     await button(dialog(page), 'Close').click()
     await expect(page.locator('#tabs .active')).toContainText('Stock report')
@@ -2283,7 +2683,7 @@ test.describe('Tabs, drafts and settings', () => {
     await expect(page.locator('.cm-content')).toHaveText("SELECT 'kept — ünïcode';")
     await expect(page.locator('#status')).toHaveText('Disconnected')
     await expect(page.locator('#count')).toBeEmpty()
-    await button(page.locator('#tabs .active'), 'Close tab').click()
+    await closeActive(page)
     await expect(page.locator('#tabs .tab')).toHaveCount(0)
     await expect.poll(() => readdirSync(folder)).toEqual(['closed'])
     expect(readdirSync(join(folder, 'closed'))).toEqual([file])
@@ -2301,7 +2701,7 @@ test.describe('Tabs, drafts and settings', () => {
       }
       await route.continue()
     })
-    await button(page.locator('#tabs .active'), 'Close tab').click()
+    await closeActive(page)
     await expect(page.locator('#tabs .tab')).toHaveCount(0)
     await held
     await rilo.quit()
@@ -2457,18 +2857,51 @@ test.describe('Tabs, drafts and settings', () => {
     await background(dark)
   })
 
+  const height = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!.height
+
   test('LAY-01 the dividers resize from the keyboard', async ({ page }) => {
     const results = page.getByRole('separator', { name: 'Results height' })
-    const height = async () => (await page.locator('#grid').boundingBox())!.height
-    const before = await height()
+    const before = await height(page, '#grid')
     await results.press('ArrowUp')
     await expect(results).toHaveAttribute('aria-valuenow', '65')
-    expect(await height()).toBeGreaterThan(before)
+    expect(await height(page, '#grid')).toBeGreaterThan(before)
     await results.dblclick()
     await expect(results).toHaveAttribute('aria-valuenow', '60')
     const side = page.getByRole('separator', { name: 'Object browser width' })
     await side.press('ArrowRight')
     await expect(side).toHaveAttribute('aria-valuenow', '250')
+  })
+
+  test('LAY-06 drag and reset the split between Databases and Objects', async ({ page, rilo }) => {
+    await page.setViewportSize({ width: 820, height: 620 })
+    await connect(page, rilo, { alias: 'Orders' })
+    const divider = page.getByRole('separator', { name: 'Databases height' })
+    const before = await height(page, '#databases')
+    const tree = await height(page, '#tree')
+    const drag = async (dy: number) => {
+      const box = (await divider.boundingBox())!
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y + dy, { steps: 4 })
+      await page.mouse.up()
+    }
+    await drag(140)
+    expect(await height(page, '#databases')).toBeCloseTo(before + 140, 0)
+    expect(await height(page, '#tree')).toBeCloseTo(tree - 140, 0)
+    await divider.press('ArrowUp')
+    expect(await height(page, '#databases')).toBeLessThan(before + 140)
+    await divider.press('ArrowDown')
+    expect(await height(page, '#databases')).toBeCloseTo(before + 140, 0)
+    await expect(divider).toHaveAttribute('aria-valuetext', /% for Databases/)
+    await page.setViewportSize({ width: 1280, height: 840 })
+    expect(await height(page, '#databases')).toBeGreaterThan(before + 140)
+    await drag(530)
+    expect(await height(page, '#tree')).toBeGreaterThanOrEqual(54)
+    await expect(page.locator('#filter')).toBeInViewport({ ratio: 1 })
+    await divider.dblclick()
+    expect(await height(page, '#databases')).toBeCloseTo(before, 0)
   })
 
   test('LAY-02 the window buttons work, also over a dialog', async ({ page, rilo }) => {
@@ -2490,23 +2923,91 @@ test.describe('Tabs, drafts and settings', () => {
     await rilo.quit()
   })
 
+  test('LAY-04 compact window keeps controls, warnings and feedback reachable', async ({ page, rilo }) => {
+    await connect(page, rilo, { alias: 'Orders - North America - Production', environment: 'Prod' })
+    await button(page, 'New query').click()
+    await run(page, 'SELECT generate_series(1, 501);')
+    await page.setViewportSize({ width: 820, height: 620 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(page.locator('#newTab')).toHaveAttribute('title', 'New query')
+    await expect(page.locator('#moreTabs')).toHaveText('1 more')
+    await expect(page.locator('#moreTabs')).toHaveAccessibleName('1 more tab')
+    await expect(page.locator('#run')).toHaveAttribute('title', /Ctrl\+Enter/)
+    await expect(page.locator('#target')).toContainText('127.0.0.1')
+    await page.locator('#limit').focus()
+    const hint = (await page.locator('#limitHint').boundingBox())!
+    expect(hint.y + hint.height).toBeLessThanOrEqual((await page.locator('.resultbar').boundingBox())!.y + 1)
+    await page.locator('#limit').blur()
+    await expect(page.locator('.cm-gutters')).toHaveCSS('color', 'rgb(86, 97, 118)')
+    for (const id of ['settings', 'toggleResults', 'moreTabs', 'script', 'exportData', 'nextPage']) {
+      const control = page.locator('#' + id)
+      await expect(control).toBeInViewport({ ratio: 1 })
+      await control.click({ trial: true })
+    }
+    await button(page, 'Settings').click()
+    await expect(dialog(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    const side = page.getByRole('separator', { name: 'Object browser width' })
+    for (let i = 0; i < 11; i++) await side.press('ArrowRight')
+    await expect(page.locator('#toggleResults')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(820)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    const form = await fillConnection(page, rilo, { password: 'wrong' })
+    await form.getByLabel('Host').focus()
+    await expect(page.locator('#hint')).toContainText(/TLS is off.*Writes enabled/)
+    await expect(page.locator('#hint .danger').last()).toHaveCSS('color', 'rgb(246, 166, 171)')
+    for (const id of ['remember', 'name', 'env', 'hint', 'test', 'save', 'connect']) {
+      await expect(form.locator('#' + id)).toBeInViewport({ ratio: 1 })
+    }
+    for (const id of ['filter', 'host', 'name']) {
+      const color = await page.locator('#' + id).evaluate((el) => getComputedStyle(el, '::placeholder').color)
+      expect(color).toBe('rgb(157, 168, 189)')
+    }
+    await button(form, 'Test connection').click()
+    await expect(feedback(page)).toContainText('authentication failed')
+    await expect(feedback(page)).toBeInViewport({ ratio: 1 })
+    await expect(form.locator('#connect')).toBeInViewport({ ratio: 1 })
+  })
+
+  test('LAY-05 row numbers and the selection button stay visible across wide results', async ({ page, rilo }) => {
+    await connect(page, rilo)
+    await page.setViewportSize({ width: 820, height: 620 })
+    await run(page, "SELECT i, repeat('x', 55), repeat('y', 55), i FROM generate_series(1, 50) i")
+    const grid = page.locator('#grid')
+    const row = grid.locator('tbody tr').nth(25)
+    const number = row.locator('td').first()
+    const all = button(grid, 'Select all displayed rows')
+    const left = (await all.boundingBox())!.x
+    await row.locator('td').last().click()
+    await page.keyboard.press('Shift+Space')
+    expect(await grid.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+    expect((await all.boundingBox())!.x).toBeCloseTo(left, 0)
+    expect((await number.boundingBox())!.x).toBeCloseTo(left, 0)
+    await expect(number).toBeInViewport({ ratio: 1 })
+    await expect(row).toHaveAttribute('aria-selected', 'true')
+    await expect(number).toHaveCSS('background-color', await row.locator('td').last().evaluate((el) => getComputedStyle(el).backgroundColor))
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    const gutter = (await number.boundingBox())!
+    expect((await grid.locator('td:focus').boundingBox())!.x).toBeGreaterThanOrEqual(gutter.x + gutter.width - 1)
+  })
+
   test('LAY-03 the results hide, come back at their height and open for an error', async ({
     page,
     rilo,
   }) => {
     await connect(page, rilo)
     const grid = page.locator('#grid')
-    const height = async (selector: string) => (await page.locator(selector).boundingBox())!.height
     await page.getByRole('separator', { name: 'Results height' }).press('ArrowUp')
-    const [editor, results] = [await height('#editor'), await height('#grid')]
+    const [editor, results] = [await height(page, '#editor'), await height(page, '#grid')]
     await button(page, 'Hide results').click()
     await expect(grid).toBeHidden()
-    expect(await height('#editor')).toBeGreaterThan(editor + results)
+    expect(await height(page, '#editor')).toBeGreaterThan(editor + results)
     await run(page, 'SELECT 1')
     await expect(page.locator('#count')).toHaveText(/^1 rows · /)
     await expect(grid).toBeHidden()
     await button(page, 'Show results').click()
-    expect(await height('#grid')).toBe(results)
+    expect(await height(page, '#grid')).toBe(results)
     await button(page, 'Hide results').click()
     await run(page, 'SELECT nope')
     await expect(alert(page)).toBeVisible()
