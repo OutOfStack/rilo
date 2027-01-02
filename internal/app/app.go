@@ -35,6 +35,7 @@ var (
 	errRunning           = errors.New("cancel the running request first")
 	errOpenTransaction   = errors.New("transaction still open")
 	errConnectionChanged = errors.New("connection changed")
+	errDialCancelled     = errors.New("connection attempt cancelled")
 	errActiveRequests    = errors.New("wait for running requests before disconnecting")
 	errOpenTransactions  = errors.New("finish open transactions before disconnecting")
 	errExportTransaction = errors.New("finish the open transaction before exporting all rows")
@@ -46,9 +47,11 @@ var (
 type App struct {
 	dialogs      fileDialogs
 	store        profiles.Store
+	resolve      func(profiles.Profile, string) (profiles.Target, error)
 	profilesMu   sync.Mutex
 	mu           sync.Mutex
 	workspaces   map[string]*workspace
+	dialing      map[string]context.CancelFunc
 	stopIdle     context.CancelFunc
 	draftsDirty  bool
 	draftsCall   int64
@@ -64,7 +67,11 @@ type workspace struct {
 
 // New creates a disconnected workspace backed by store.
 func New(store profiles.Store) *App {
-	return &App{dialogs: testDialogs, store: store, workspaces: make(map[string]*workspace)}
+	return &App{
+		dialogs: testDialogs, store: store, resolve: store.Resolve,
+		workspaces: make(map[string]*workspace),
+		dialing:    make(map[string]context.CancelFunc),
+	}
 }
 
 // driver holds what the app needs from an engine before it has a session.
@@ -208,46 +215,95 @@ func (a *App) using(id string) bool {
 	return false
 }
 
+// CancelConnection interrupts a pending test or connection, never an established session.
+func (a *App) CancelConnection(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cancel := a.dialing[id]; cancel != nil {
+		cancel()
+	}
+}
+
+// Register before waiting for the profile lock or a password vault prompt.
+func (a *App) beginDial(id string) (context.Context, func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dialing[id] != nil {
+		return nil, nil, errBusy
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.dialing[id] = cancel
+	return ctx, func() {
+		a.mu.Lock()
+		delete(a.dialing, id)
+		a.mu.Unlock()
+		cancel()
+	}, nil
+}
+
+func (a *App) dial(ctx context.Context, s *session, p profiles.Profile, password string) (profiles.Target, engine.Info, error) {
+	t, err := a.resolve(p, password)
+	var info engine.Info
+	if err == nil && ctx.Err() == nil {
+		info, err = s.open(ctx, t)
+	}
+	// Cancellation can race with a successful handshake. Do not retire the previous session.
+	if ctx.Err() != nil {
+		s.close(context.WithoutCancel(ctx))
+		return profiles.Target{}, engine.Info{}, errDialCancelled
+	}
+	return t, info, err
+}
+
 // Test verifies a target with a temporary connection.
 func (a *App) Test(p profiles.Profile, password string) (engine.Info, error) {
-	t, err := a.store.Resolve(p, password)
+	ctx, finish, err := a.beginDial(p.ID)
 	if err != nil {
 		return engine.Info{}, err
 	}
-	ctx := context.Background()
+	defer finish()
 	s := &session{}
-	info, err := s.open(ctx, t)
-	s.close(ctx)
+	_, info, err := a.dial(ctx, s, p, password)
+	if err == nil {
+		s.close(context.Background())
+	}
 	return info, err
 }
 
 // Connect opens an independent workspace, optionally retiring the previous one after success.
 func (a *App) Connect(p profiles.Profile, password, disconnectToken string) (Connection, error) {
-	a.profilesMu.Lock()
-	defer a.profilesMu.Unlock()
-	if a.using(p.ID) {
-		return Connection{}, errAlreadyConnected
-	}
-	t, err := a.store.Resolve(p, password)
+	ctx, finish, err := a.beginDial(p.ID)
 	if err != nil {
 		return Connection{}, err
 	}
-	ctx := context.Background()
+	defer finish()
+	a.profilesMu.Lock()
+	defer a.profilesMu.Unlock()
+	if ctx.Err() != nil {
+		return Connection{}, errDialCancelled
+	}
+	if a.using(p.ID) {
+		return Connection{}, errAlreadyConnected
+	}
 	metadata := &session{}
-	info, err := metadata.open(ctx, t)
+	t, info, err := a.dial(ctx, metadata, p, password)
 	if err != nil {
 		return Connection{}, err
 	}
 	// The server accepted this password, so replace any outdated one in the vault.
 	if p.Remember && password != "" {
 		if err = a.store.Save(p, password); err != nil {
-			metadata.close(ctx)
+			metadata.close(context.Background())
 			return Connection{}, err
 		}
 	}
+	if ctx.Err() != nil {
+		metadata.close(context.Background())
+		return Connection{}, errDialCancelled
+	}
 	if disconnectToken != "" {
 		if err = a.Disconnect(disconnectToken); err != nil {
-			metadata.close(ctx)
+			metadata.close(context.Background())
 			return Connection{}, err
 		}
 	}

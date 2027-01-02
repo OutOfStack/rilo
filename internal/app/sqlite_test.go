@@ -47,6 +47,26 @@ func databaseInfo(t *testing.T, a *app.App, token string) overview {
 	return info
 }
 
+func Test_SQLite_CancelDuringResolve(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	a := app.New(profiles.Store{Dir: dir})
+	t.Cleanup(func() { _ = a.ServiceShutdown() })
+	p := sqliteProfile(a, filepath.Join(dir, "shop.db"))
+	require.NoError(t, os.WriteFile(p.Database, nil, 0600))
+	current, err := a.Connect(p, "", "")
+	require.NoError(t, err)
+
+	p.ID = a.NewProfile().ID
+	app.BeforeResolveForTest(a, func() { a.CancelConnection(p.ID) })
+	_, err = a.Test(p, "")
+	require.EqualError(t, err, "connection attempt cancelled")
+	_, err = a.Connect(p, "", current.Token)
+	require.EqualError(t, err, "connection attempt cancelled")
+	_, err = a.DatabaseInfo(current.Token)
+	require.NoError(t, err)
+}
+
 func Test_SQLite_Session(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

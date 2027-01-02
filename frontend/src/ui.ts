@@ -16,6 +16,7 @@ const paths: Record<string, string> = {
   right: 'm9 6 6 6-6 6',
   left: 'm15 6-6 6 6 6',
   lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
+  write: 'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4',
   activity: 'M2 12h5l3-9 4 18 3-9h5',
   settings:
     'M4 7h3m4 0h9M4 17h9m4 0h3 M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
@@ -44,6 +45,7 @@ document
 const key = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 $('findkey').textContent = key + 'P'
 $('runkey').textContent = key + '↵'
+btn('run').title = 'Run statement or selection (' + (key === '⌘' ? '⌘ Return' : 'Ctrl+Enter') + ')'
 
 const windowButtons = $('windowButtons')
 if (/Win/.test(navigator.platform)) {
@@ -77,9 +79,21 @@ function paintWindow() {
 matchMedia('(prefers-color-scheme: dark)').onchange = paintWindow
 
 export const modal = $('modal') as HTMLDialogElement
-export function show(title: string, html: string) {
+const back = btn('back')
+modal.addEventListener('cancel', (e) => {
+  if (back.hidden || back.disabled) return
+  e.preventDefault()
+  back.click()
+})
+export function show(title: string, html: string, goBack?: () => void) {
   $('actions').hidePopover()
   $('heading').textContent = title
+  back.hidden = !goBack
+  back.ariaLabel = 'Back to connections'
+  back.title = 'Back to connections (Esc)'
+  back.onclick = goBack ?? null
+  $('new').onclick = null
+  $('new').hidden = true
   $('body').innerHTML = html
   if (!modal.open) modal.showModal()
   // An open dialog blocks everything outside it.
@@ -89,6 +103,8 @@ $('dismiss').onclick = () => modal.close()
 modal.onclose = () => {
   // A new dialog can already be open here.
   if (modal.open) return
+  back.onclick = null
+  $('new').onclick = null
   document.body.append(windowButtons)
   $('body').replaceChildren()
 }
@@ -100,6 +116,13 @@ export function openMenu(
 ) {
   e.preventDefault()
   menu.onclick = () => menu.hidePopover()
+  menu.onkeydown = (event) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('button:enabled:not([hidden])')]
+    const at = items.findIndex((item) => item === document.activeElement)
+    items[(at + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length]?.focus()
+  }
   menu.showPopover()
   menu.style.left = Math.min(innerWidth - menu.offsetWidth - 10, at.clientX) + 'px'
   menu.style.top = Math.min(innerHeight - menu.offsetHeight - 10, at.clientY) + 'px'
@@ -108,11 +131,39 @@ export function openMenu(
 // The handlers of these menus would keep closed tabs and old results in memory.
 for (const menu of [$('tabMenu'), $('cellMenu')])
   menu.ontoggle = (e) => {
-    if (e.newState === 'closed')
-      for (const button of menu.querySelectorAll('button')) button.onclick = null
+    if (e.newState !== 'closed') return
+    if (menu.id === 'cellMenu') btn('copySelection').ariaExpanded = 'false'
+    for (const button of menu.querySelectorAll('button')) button.onclick = null
   }
+let noticeTimer: number
+export function notify(message: string) {
+  clearTimeout(noticeTimer)
+  $('notice').title = $('notice').textContent = message
+  noticeTimer = window.setTimeout(() => ($('notice').textContent = ''), 3000)
+}
 // Drop the error class that String() puts before the message.
 export const reason = (err: unknown) => (err instanceof Error ? err.message : String(err))
+export async function copyWithRetry(action: () => Promise<void>, what: string, from?: HTMLButtonElement) {
+  if (from) from.disabled = true
+  try {
+    await action()
+  } catch (err) {
+    if (reason(err) !== 'clipboard unavailable') throw err
+    show(
+      'Couldn’t copy ' + what,
+      '<p role="alert">Clipboard unavailable. Try again when the clipboard is free.</p>' +
+        '<button id="retryCopy" class="primary push">Retry copy</button>',
+    )
+    const retry = btn('retryCopy')
+    retry.onclick = () => copyWithRetry(action, what, retry)
+    retry.focus()
+    return
+  } finally {
+    if (from) from.disabled = false
+  }
+  if (from?.isConnected) modal.close()
+  notify('Copied ' + what)
+}
 window.onunhandledrejection = (e) => {
   const msg = document.createElement('p')
   msg.className = 'error'
@@ -121,31 +172,67 @@ window.onunhandledrejection = (e) => {
   $('body').append(msg)
 }
 
+/** Move the divider as a percentage of the space shared by its two panes. */
+function heightDivider(
+  handle: HTMLElement,
+  top: HTMLElement,
+  bottom: HTMLElement,
+  resize: (percent: number) => void,
+  reset: () => void,
+) {
+  function heights() {
+    const start = top.getBoundingClientRect().height
+    const total = start + bottom.getBoundingClientRect().height
+    return { start, total }
+  }
+  handle.onpointerdown = (e) => {
+    if (e.button !== 0 || !e.isPrimary) return
+    e.preventDefault()
+    handle.focus({ preventScroll: true })
+    const { start, total } = heights()
+    handle.setPointerCapture(e.pointerId)
+    handle.onpointermove = (next) => {
+      if (next.pointerId === e.pointerId) resize(((start + next.clientY - e.clientY) * 100) / total)
+    }
+  }
+  handle.onlostpointercapture = () => (handle.onpointermove = null)
+  handle.onkeydown = (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+    e.preventDefault()
+    const { start, total } = heights()
+    resize((start * 100) / total + (e.key === 'ArrowUp' ? -5 : 5))
+  }
+  handle.ondblclick = reset
+}
+
 const split = $('resultSplit')
 function resizeResults(percent: number) {
-  const height = Math.max(20, Math.min(80, percent))
+  const height = Math.max(20, Math.min(80, 100 - percent))
   const style = split.parentElement!.style
   style.setProperty('--sql-height', 100 - height + 'fr')
   style.setProperty('--results-height', height + 'fr')
   split.setAttribute('aria-valuenow', String(Math.round(height)))
 }
-split.onpointerdown = (e) => {
-  if (e.button !== 0 || !e.isPrimary) return
-  split.setPointerCapture(e.pointerId)
-  const start = $('grid').getBoundingClientRect().height
-  const total = start + $('editor').getBoundingClientRect().height
-  split.onpointermove = (move) => {
-    if (move.pointerId === e.pointerId)
-      resizeResults(((start + e.clientY - move.clientY) * 100) / total)
-  }
-}
-split.onlostpointercapture = () => (split.onpointermove = null)
-split.onkeydown = (e) => {
-  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-  e.preventDefault()
-  resizeResults(Number(split.getAttribute('aria-valuenow')) + (e.key === 'ArrowUp' ? 5 : -5))
-}
-split.ondblclick = () => resizeResults(60)
+heightDivider(split, $('editor'), $('grid'), resizeResults, () => resizeResults(40))
+
+const databases = $('databases')
+const tree = $('tree')
+const divider = $('databaseSplit')
+heightDivider(divider, databases, tree, (percent) => {
+  const height = Math.max(0, Math.min(100, percent))
+  databases.style.maxHeight = 'none'
+  databases.style.flex = height + ' 0 0px'
+  tree.style.flex = 100 - height + ' 0 0px'
+}, () => {
+  databases.style.maxHeight = databases.style.flex = tree.style.flex = ''
+})
+const sidebarSize = new ResizeObserver(() => {
+  const height = Math.round(100 * databases.offsetHeight / (databases.offsetHeight + tree.offsetHeight))
+  divider.setAttribute('aria-valuenow', String(height))
+  divider.setAttribute('aria-valuetext', height + '% for Databases')
+})
+sidebarSize.observe(databases)
+sidebarSize.observe(tree)
 /** Shows or hides the results. Their bar stays, and so does the height they had. */
 export function showResults(visible: boolean) {
   split.hidden = $('grid').hidden = !visible
@@ -153,4 +240,3 @@ export function showResults(visible: boolean) {
   toggle.innerHTML = icon(visible ? 'down' : 'up')
   toggle.ariaLabel = toggle.title = visible ? 'Hide results' : 'Show results'
 }
-btn('toggleResults').onclick = () => showResults(!!$('grid').hidden)

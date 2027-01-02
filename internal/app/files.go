@@ -141,13 +141,17 @@ func (a *App) exportPath(format string) (string, error) {
 	return a.dialogs.save("rilo-results." + format)
 }
 
-// Export saves the loaded rows in the selected format.
-func (a *App) Export(result engine.Result, format string) error {
+// Export returns the saved filename, or an empty string if the user cancelled.
+func (a *App) Export(result engine.Result, format string) (string, error) {
 	path, err := a.exportPath(format)
 	if err != nil || path == "" {
-		return err
+		return "", err
 	}
-	return profiles.WriteFile(context.Background(), path, func(w io.Writer) error { return exportRows(w, result, format) })
+	err = profiles.WriteFile(context.Background(), path, func(w io.Writer) error { return exportRows(w, result, format) })
+	if err != nil {
+		return "", err
+	}
+	return filepath.Base(path), nil
 }
 
 // ExportAll runs a query again in its tab and writes every row to a file. A failed or cancelled export leaves no file.

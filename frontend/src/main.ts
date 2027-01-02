@@ -6,15 +6,15 @@ import { EditorView, keymap, Decoration, placeholder } from '@codemirror/view'
 import * as api from './api'
 import type { app, engine } from './api'
 import { $, btn, input, icon, escape as h, modal, openMenu } from './ui'
-import { reason, show, showResults } from './ui'
+import { notify, reason, show, showResults } from './ui'
 import { scanSQL, scope } from './scope'
 import type { Scan } from './scope'
 import { changed, close, settings } from './drafts'
 import { closedTabs } from './closed'
-import { connections, databaseOf, environmentTag, shortName, targetOf } from './connections'
+import { connections, databaseOf, endpointOf, environmentTag, shortName, targetOf, targetParagraph } from './connections'
 import { catalog, reload, suggest } from './catalog'
 import { engineOf } from './engines'
-import { browse, nounOf, table } from './results'
+import { browse, countLabel, nounOf, table } from './results'
 
 interface Tab {
   id: string
@@ -25,7 +25,8 @@ interface Tab {
   given: string
   state: EditorState
   running?: string
-  out?: engine.Outcome
+  cancelling?: boolean
+  out?: engine.Outcome & { pageFailed?: boolean }
   /** What ran, and the connection it ran on. */
   source?: { doc: EditorState['doc']; sql: string; from?: number; label: string; token: string }
   index: number
@@ -228,10 +229,12 @@ function renderTabs() {
       (p ? db.badge(p) : icon('code')) +
       ` <span>${h(label)}</span> ` +
       (place ? place + ' ' : '') +
-      '<span></span></button><button class="close" aria-label="Close tab">' +
+      '<span></span></button><button class="close">' +
       icon('x') +
       '</button>'
     const [open, close] = tab.querySelectorAll('button')
+    if (t === current) open.ariaCurrent = 'true'
+    close.ariaLabel = 'Close tab ' + t.title + ' · ' + label
     // The user types this name, so it never becomes HTML.
     open.lastElementChild!.textContent =
       '· ' +
@@ -275,7 +278,7 @@ function fitTabs() {
   while (end < list.length && fits(firstTab, end + 1)) end++
   list.forEach((el, i) => (el.hidden = i < firstTab || i >= end))
   const count = list.length - (end - firstTab)
-  more.querySelector('span')!.textContent = String(count)
+  more.querySelector('span')!.textContent = count + ' more'
   more.title = more.ariaLabel = count + (count === 1 ? ' more tab' : ' more tabs')
 }
 new ResizeObserver(() => {
@@ -321,13 +324,14 @@ function toolbar() {
   btn('run').disabled = blocked || !r
   btn('script').disabled = blocked || !s.doc.length
   $('scope').textContent = busy
-    ? 'Running…'
+    ? runStatus()
     : !r
       ? 'Run'
       : (s.selection.main.empty ? 'Run statement · ' : 'Run selection · ') +
         lineLabel(s, r.from, r.to)
   $('position').textContent = 'Ln ' + line.number + ', Col ' + (pos - line.from + 1)
   $('cancel').hidden = !busy
+  btn('cancel').disabled = !!current.cancelling
   $('rollback').hidden = blocked || !['E', 'T'].includes(out?.Tx ?? '')
   $('commit').hidden = blocked || out?.Tx !== 'T'
   $('target').textContent =
@@ -351,12 +355,20 @@ function repeatable({ out, source, profileID }: Tab) {
   return statements.length === 1 ? statements[0] : undefined
 }
 const isLimited = (tab: Tab, r: engine.Result) => r.Truncated || tab.pages.length > 1
+function rerunHint(tab: Tab) {
+  if (!token || tab.out?.Closed) return 'Reconnect and run the original query again.'
+  if (tab.source?.token !== token) return 'The session changed. Run the original query again.'
+  return 'Run the query by itself and outside a transaction.'
+}
 /** Says which rows are shown. */
 function amount(r: engine.Result, start: number) {
   const noun = nounOf(r) + 's',
     count = r.Rows!.length
   if (!start || !count) return count + ' ' + noun
   return noun[0].toUpperCase() + noun.slice(1) + ` ${start + 1}–${start + count}`
+}
+function runStatus() {
+  return current.cancelling ? 'Cancelling…' : 'Running…'
 }
 function renderResults() {
   toolbar()
@@ -371,7 +383,7 @@ function renderResults() {
   sets.selectedIndex = index
   btn('exportData').disabled = !r?.Columns!.length || !!running
   $('count').textContent =
-    (running ? 'Running…  ' : '') +
+    (running ? runStatus() + '  ' : '') +
     (out
       ? (r?.Columns!.length ? amount(r, start) + ' · ' : '') +
         out.Elapsed +
@@ -382,17 +394,21 @@ function renderResults() {
   const again = limited && repeatable(current)
   const previous = btn('previousPage'),
     next = btn('nextPage')
-  previous.hidden = next.hidden = !limited
+  $('paging').hidden = !limited
+  $('rerun').hidden = !again
   previous.disabled = !!running || !again || pages.length < 2
   next.disabled = !!running || !again || !r.Truncated || !r.Rows!.length
-  previous.title = next.title = again
+  $('pageHint').textContent = again
     ? 'Runs the query again. Without a fixed order, rows can repeat or be missing.'
-    : 'To see other rows, run the query by itself and outside a transaction.'
-  const grid = $('grid')
-  grid.innerHTML =
-    (out?.Error ? '<div role="alert" class="message error">' + h(out.Error) + '</div>' : '') +
+    : rerunHint(current)
+  // The retained result can be scrolled far down or hidden altogether.
+  $('pageError').textContent = out?.pageFailed
+    ? `Couldn’t load the page. Still showing ${amount(r, start)}. ${out.Error}`
+    : ''
+  const html =
+    (out?.Error && !out.pageFailed ? '<div role="alert" class="message error">' + h(out.Error) + '</div>' : '') +
     (r?.Columns!.length
-      ? table(r, start)
+      ? table(r, start, true)
       : r?.Tag
         ? '<div class="message">' + h(r.Tag) + '</div>'
         : out?.Error
@@ -404,9 +420,9 @@ function renderResults() {
                 ? 'Run a statement to see results here.'
                 : 'Choose a connection to start.') +
             '</div>')
-  grid.scrollTop = grid.scrollLeft = 0
+  renderGrid(r, html)
 }
-browse(() => ({
+const renderGrid = browse(() => ({
   result: current.out!.Results![current.index],
   query: (current.out!.Results!.length === 1 && current.source?.sql) || '',
   engine: engineOf(db.profile(current.profileID)),
@@ -414,7 +430,9 @@ browse(() => ({
 const limit = input('limit')
 limit.onchange = () => {
   const rows = limit.value ? Math.trunc(limit.valueAsNumber) : 500
-  limit.value = String(Math.min(Number(limit.max), Math.max(1, rows)))
+  const adjusted = String(Math.min(Number(limit.max), Math.max(1, rows)))
+  if (limit.value !== adjusted) notify('Row limit adjusted to ' + adjusted)
+  limit.value = adjusted
 }
 sets.onchange = () => {
   current.index = sets.selectedIndex
@@ -441,6 +459,7 @@ async function busy(tab: Tab, work: (run: string) => Promise<void>) {
     await work(tab.running)
   } finally {
     tab.running = undefined
+    tab.cancelling = false
     renderTabs()
     if (tab === current) renderResults()
   }
@@ -473,12 +492,13 @@ function runSelection() {
 }
 $('run').onclick = runSelection
 $('script').onclick = () => {
+  const profile = db.profile(current.profileID)
+  if (!profile || !token) return
   const text = current.state.doc.toString()
   show(
     'Run entire script?',
-    '<p class="target">' +
-      h(target) +
-      '</p><pre>' +
+    `${targetParagraph(profile)}
+    <p class="${profile.Guard ? '' : 'danger'}">${profile.Guard ? 'Read-only' : 'Writes enabled'}</p><pre>` +
       h(text) +
       '</pre><button id="whole" class="primary push">Run script</button>',
   )
@@ -487,7 +507,22 @@ $('script').onclick = () => {
     void execute(text, 'Script', 0)
   }
 }
-$('cancel').onclick = () => api.Cancel(token, current.id, current.running!)
+$('cancel').onclick = async () => {
+  const tab = current, run = tab.running
+  if (!run || tab.cancelling) return
+  tab.cancelling = true
+  toolbar()
+  $('count').textContent = runStatus()
+  try {
+    await api.Cancel(token, tab.id, run)
+  } catch (err) {
+    if (tab.running === run) {
+      tab.cancelling = false
+      if (tab === current) renderResults()
+    }
+    throw err
+  }
+}
 $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
 /** Runs the query of the tab again and shows the last of the pages. */
@@ -497,10 +532,9 @@ async function turn(pages: number[]) {
     shown = tab.out!.Results
   await busy(tab, async (run) => {
     const out = await api.Page(token, tab.id, run, query, pages.at(-1)!, Number(limit.value))
-    tab.out = out
     // Keep the rows on screen if the others could not be read.
-    if (out.Error) out.Results = shown
-    else tab.pages = pages
+    tab.out = out.Error ? { ...out, Results: shown, pageFailed: true } : out
+    if (!out.Error) tab.pages = pages
   })
 }
 $('previousPage').onclick = () => turn(current.pages.slice(0, -1))
@@ -521,8 +555,12 @@ $('exportData').onclick = () => {
   const documents = result.Documents
   const noun = nounOf(result) + 's'
   const query = repeatable(tab)
+  const selected = Number($('copySelection').dataset.count)
   show(
     'Export results',
+    (selected
+      ? `<p id="exportScope" class="notice" role="status">${selected} selected. Export includes all ${result.Rows!.length} displayed ${noun}. To copy just the selection, use Copy ${countLabel(result, selected)} in Results.</p>`
+      : '') +
     `<p>${result.Rows!.length} ${noun}` +
       (limited ? ' from a limited preview' : '') +
       (documents
@@ -534,16 +572,29 @@ $('exportData').onclick = () => {
         : query
           ? `<label class="row"><input type="checkbox" id="allRows" aria-describedby="allRowsNote">Export all ${noun}</label>
  <p class="note" id="allRowsNote">This runs the query again in read-only mode, without the row limit and the time limit. The data may have changed. A limit in the query itself still applies.</p>`
-          : `<p class="note">To export all ${noun}, run the query by itself and outside a transaction.</p>`) +
+          : `<p class="note">Export all ${noun} is unavailable. ${rerunHint(tab)}</p>`) +
       '<div class="row">' +
       (documents ? '' : '<button id="csv" class="outline push">CSV</button>') +
       `<button id="jsonl" class="primary${documents ? ' push' : ''}">JSON Lines</button></div>`,
   )
+  const allRows = input('allRows')
+  if (selected && allRows) {
+    const scope = $('exportScope')
+    const displayed = scope.textContent
+    allRows.onchange = () => {
+      scope.textContent = allRows.checked
+        ? 'Rilo will rerun the query and export every result. Your selection does not limit the export.'
+        : displayed
+    }
+  }
   for (const fmt of documents ? ['jsonl'] : ['csv', 'jsonl'])
     $(fmt).onclick = async () => {
-      const all = limited && query && input('allRows').checked
+      const all = limited && query && allRows.checked
+      notify('')
       modal.close()
-      await (all ? exportAll(tab, query, fmt) : api.Export(result, fmt))
+      if (all) return exportAll(tab, query, fmt)
+      const file = await api.Export(result, fmt)
+      if (file) notify(`${countLabel(result, result.Rows!.length)} exported to ${file}`)
     }
 }
 async function activity(button: HTMLButtonElement) {
@@ -665,11 +716,8 @@ function selectDatabase() {
     })
   }
   db.select(id)
-  target = !p
-    ? ''
-    : p.Alias && !engine.file
-      ? (p.Username && p.Username + ' @ ') + p.Alias + ' / ' + p.Database
-      : targetOf(p)
+  target = p ? endpointOf(p) : ''
+  $('target').title = p ? targetOf(p) : ''
   $('alias').textContent = p ? shortName(p) : 'Connect'
   $('database').hidden = !p?.Alias
   $('database').textContent = p ? databaseOf(p) : ''
@@ -679,6 +727,7 @@ function selectDatabase() {
   btn('databaseInfo').disabled = !c
   btn('activity').disabled = !c || !engine.activity
   btn('reconnect').hidden = !p || !!c
+  $('guard').classList.toggle('danger', !!c && !p?.Guard)
   $('guard').innerHTML = !c ? '' : p?.Guard ? icon('lock') + 'Read-only' : 'Writes enabled'
   $('status').textContent =
     c && p
@@ -689,7 +738,6 @@ function selectDatabase() {
       : 'Disconnected'
   $('dot').className = c ? 'dot' : 'dot off'
 }
-$('reconnect').onclick = () => btn('profile').click()
 $('settings').onclick = () => settings(tabs, db.picker)
 async function restore() {
   activate(createTab('', ''))
