@@ -319,6 +319,9 @@ export const test = base.extend<
   rilo: [
     async ({ server }, use) => {
       const dir = mkdtempSync(join(tmpdir(), 'rilo-ui-'))
+      // expect.poll stops at an error, so a file that Rilo has not written yet is empty.
+      const read = (name: string) =>
+        existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : ''
       let child!: ChildProcess
       let page: Page
       const rilo: Rilo = {
@@ -335,8 +338,8 @@ export const test = base.extend<
         // Answers the next native file or folder dialog. See internal/app/dialogs_uitest.go.
         pick: (path: string) => writeFileSync(join(dir, 'dialog'), path),
         asked: () => readFileSync(join(dir, 'dialog.asked'), 'utf8'),
-        copied: () => readFileSync(join(dir, 'dialog.copied'), 'utf8'),
-        opened: () => readFileSync(join(dir, 'dialog.opened'), 'utf8'),
+        copied: () => read('dialog.copied'),
+        opened: () => read('dialog.opened'),
         async start() {
           // DevTools of this webview, see uitest.go. A fixed port could reach a Rilo left over from another run.
           const probe = createServer()
