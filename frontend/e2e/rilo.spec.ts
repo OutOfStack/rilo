@@ -578,7 +578,6 @@ test.describe('Queries', () => {
     await button(dialog(page), 'Close').click()
     await expect(page.locator('#grid tbody tr')).toHaveCount(500)
 
-    // PostgreSQL sends every row of a preview, so the run takes as long as the export.
     await run(page, 'SELECT n, pg_sleep(0.005) FROM generate_series(1, 600) n;')
     await button(page, 'Export').click()
     await all.check()
@@ -611,6 +610,55 @@ test.describe('Queries', () => {
     await button(page, 'Export').click()
     await expect(dialog(page)).toContainText('1 rows.')
     await expect(all).toHaveCount(0)
+  })
+
+  test('SQL-18 shows a limited result in pages', async ({ page, rilo }) => {
+    await seed(page, rilo)
+    await connect(page, rilo)
+    const count = page.locator('#count')
+    const previous = button(page, 'Previous rows')
+    const next = button(page, 'Next rows')
+    const shown = async () => {
+      const all = await page.locator('#grid tbody tr').allInnerTexts()
+      return [all[0], all.at(-1)]
+    }
+    await run(page, 'SELECT 1;')
+    await expect(next).toBeHidden()
+    await run(page, 'CREATE TEMP TABLE mine AS SELECT generate_series(1, 1200) AS n;')
+    await run(page, 'SELECT n FROM mine ORDER BY n;')
+    await expect(previous).toBeDisabled()
+    // The pages come from the query that ran, in the session of the tab.
+    await write(page, 'SELECT edited')
+    await next.click()
+    await expect(count).toHaveText(/^Rows 501–1000 · \d+ ms · Preview limited$/)
+    expect(await shown()).toEqual(['501\t501', '1000\t1000'])
+    await next.click()
+    await expect(count).toHaveText(/^Rows 1001–1200 · \d+ ms$/)
+    expect(await shown()).toEqual(['1001\t1001', '1200\t1200'])
+    await expect(next).toBeDisabled()
+    await button(page, 'Export').click()
+    await expect(dialog(page)).toContainText('200 rows from a limited preview.')
+    await expect(dialog(page).getByLabel('Export all rows')).toBeVisible()
+    await button(dialog(page), 'Close').click()
+    await previous.click()
+    await expect(count).toHaveText(/^Rows 501–1000 /)
+    await previous.click()
+    await expect(count).toHaveText(/^500 rows /)
+    await expect(previous).toBeDisabled()
+
+    await run(
+      page,
+      'INSERT INTO rilo_ui.items SELECT n, n FROM generate_series(10, 999) n RETURNING id;',
+    )
+    await next.click()
+    await expect(alert(page)).toContainText('Read-only mode blocks writes')
+    await expect(page.locator('#grid tbody tr')).toHaveCount(500)
+    expect(await value(page, 'SELECT count(*) FROM rilo_ui.items;')).toBe('993')
+
+    await run(page, 'BEGIN;')
+    await run(page, 'SELECT generate_series(1, 501);')
+    await expect(next).toBeDisabled()
+    await expect(next).toHaveAttribute('title', /outside a transaction/)
   })
 
   test('SQL-15 copies values and selected rows', async ({ page, rilo }) => {

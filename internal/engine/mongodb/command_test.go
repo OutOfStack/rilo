@@ -57,6 +57,27 @@ func Test_Command_Writes(t *testing.T) {
 	}
 }
 
+func Test_Command_FirstBatch(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		command, want string
+		size          int
+	}{
+		{`{ find: "a" }`, `{"find":"a","batchSize":{"$numberInt":"501"}}`, 501},
+		{`{ find: "a" }`, `{"find":"a"}`, 0},
+		{`{ find: "a", batchSize: 7 }`, `{"find":"a","batchSize":{"$numberInt":"7"}}`, 501},
+		{`{ aggregate: "a", pipeline: [] }`, `{"aggregate":"a","pipeline":[],"cursor":{"batchSize":{"$numberInt":"501"}}}`, 501},
+		{`{ aggregate: "a", pipeline: [] }`, `{"aggregate":"a","pipeline":[],"cursor":{}}`, 0},
+		{`{ aggregate: "a", pipeline: [], cursor: {} }`, `{"aggregate":"a","pipeline":[],"cursor":{"batchSize":{"$numberInt":"501"}}}`, 501},
+		{`{ aggregate: "a", pipeline: [], cursor: { batchSize: 7 } }`, `{"aggregate":"a","pipeline":[],"cursor":{"batchSize":{"$numberInt":"7"}}}`, 501},
+		{`{ listIndexes: "a" }`, `{"listIndexes":"a"}`, 501},
+	} {
+		got, err := mongodb.FirstBatchForTest(c.command, c.size)
+		require.NoError(t, err)
+		require.JSONEq(t, c.want, got)
+	}
+}
+
 // Without a client, sending the command would panic.
 func Test_Run_CancelledBeforehand(t *testing.T) {
 	t.Parallel()

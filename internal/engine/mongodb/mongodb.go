@@ -68,7 +68,10 @@ const (
 // admin is the database of commands about the whole server.
 const admin = "admin"
 
-const aggregate = "aggregate"
+const (
+	find      = "find"
+	aggregate = "aggregate"
+)
 
 // Conn runs one command at a time. It keeps no state between commands.
 type Conn struct {
@@ -296,10 +299,11 @@ func (c *Conn) run(ctx context.Context, command bson.D, sink *engine.Sink) (engi
 	defer stop()
 	inSession := mongo.NewSessionContext(endless, session)
 	if returnsCursor(command) {
-		if _, ok := field(command, "cursor"); !ok && name == aggregate {
-			command = append(command, bson.E{Key: "cursor", Value: bson.D{}})
-		}
+		command = firstBatch(command, sink.Want(0))
 		err = c.each(inSession, db, command, sink.Want(0), func(document bson.Raw) (bool, error) {
+			if sink.Skip() {
+				return true, nil
+			}
 			row, e := text(document)
 			return e == nil && sink.Keep(&result, []*string{&row}), e
 		})
@@ -381,9 +385,33 @@ func answer(reply bson.D) bson.D {
 	})
 }
 
+// firstBatch requests size documents in the first reply of a find or aggregate, unless the command has its own size.
+// The server chooses how many if size is 0. An aggregate also gets the cursor that it needs.
+func firstBatch(command bson.D, size int) bson.D {
+	batch := bson.D{}
+	if size > 0 {
+		batch = bson.D{{Key: "batchSize", Value: int32(size)}} //nolint:gosec // At most the largest page that App.Page asks for.
+	}
+	switch command[0].Key {
+	case find:
+		if _, ok := field(command, "batchSize"); !ok {
+			return append(command, batch...)
+		}
+	case aggregate:
+		i := slices.IndexFunc(command, func(e bson.E) bool { return e.Key == "cursor" })
+		if i < 0 {
+			return append(command, bson.E{Key: "cursor", Value: batch})
+		}
+		if own, ok := command[i].Value.(bson.D); ok && len(own) == 0 {
+			command[i].Value = batch
+		}
+	}
+	return command
+}
+
 func returnsCursor(command bson.D) bool {
 	switch command[0].Key {
-	case "find", "listCollections", "listIndexes":
+	case find, "listCollections", "listIndexes":
 		return true
 	case aggregate:
 		_, explained := field(command, "explain")
@@ -404,7 +432,7 @@ func (c *Conn) each(ctx context.Context, db *mongo.Database, command bson.D, bat
 		defer stop()
 		_ = cursor.Close(closing)
 	}()
-	cursor.SetBatchSize(int32(batch)) //nolint:gosec // At most one more than the row limit of 10,000.
+	cursor.SetBatchSize(int32(batch)) //nolint:gosec // At most the largest page that App.Page asks for.
 	for cursor.Next(ctx) {
 		if more, e := keep(cursor.Current); !more || e != nil {
 			return e

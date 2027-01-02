@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// exportCase describes what the export of all rows must do on one engine.
+// exportCase describes what the export of all rows, and showing them in pages, must do on one engine.
 type exportCase struct {
 	a     *app.App
 	token string
@@ -67,6 +67,31 @@ func checkExport(t *testing.T, c exportCase) {
 	_, err = c.a.ExportAll(c.token, "a", "export", c.write, c.format)
 	require.ErrorContains(t, err, "no file was written")
 	unchanged()
+	page := func(query string, skip int) engine.Outcome {
+		out, e := c.a.Page(c.token, "a", "page", query, skip, 700)
+		require.NoError(t, e)
+		return out
+	}
+	for skip, want := range map[int]int{0: 700, 10_000: 700, c.count - 700: 700, c.count - 5: 5, c.count: 0} {
+		out := page(c.query, skip)
+		require.Empty(t, out.Error)
+		require.Equal(t, "I", out.Tx)
+		r := out.Results[0]
+		require.Len(t, r.Rows, want, skip)
+		require.Equal(t, skip+want < c.count, r.Truncated, skip)
+		require.NotEmpty(t, r.Columns)
+		for i, row := range r.Rows {
+			require.Equal(t, strconv.Itoa(skip+i+1), strings.Trim(*row[0], "{}\"n: \n"))
+		}
+	}
+	require.NotEmpty(t, page(c.write, 0).Error)
+	// No error may name the LIMIT that Rilo adds.
+	for _, unfinished := range []string{"SELECT 1 FROM", "SELECT 1 FROM (SELECT 2) x WHERE 1 ="} {
+		out, e := c.a.Run(c.token, "a", "run", []string{unfinished}, 500)
+		require.NoError(t, e)
+		require.NotEmpty(t, out.Error)
+		require.NotRegexp(t, `(?i)limit 501|"limit"|"501"|\(limit|\(501`, out.Error)
+	}
 	require.Empty(t, commands(t, c.a, c.token, c.intact).Results[0].Rows)
 	commands(t, c.a, c.token, c.after)
 
@@ -155,6 +180,8 @@ func Test_SQLite_ExportAll(t *testing.T) {
 	require.NoError(t, err)
 	_, err = export("SELECT id FROM items", "csv")
 	require.ErrorContains(t, err, "finish the open transaction")
+	_, err = a.Page(w.Token, "a", "page", "SELECT id FROM items", 1, 1)
+	require.ErrorContains(t, err, "finish the open transaction")
 	// A cancelled dialog runs nothing.
 	app.SaveToForTest(a, "")
 	summary, err := a.ExportAll(w.Token, "a", "export", "SELECT 1", "csv")
@@ -162,8 +189,9 @@ func Test_SQLite_ExportAll(t *testing.T) {
 	require.Empty(t, summary)
 }
 
-func Test_Postgres_ExportAll(t *testing.T) {
-	t.Parallel()
+// postgresApp returns a profile for a disposable server with writes enabled, its password and the settings folder.
+func postgresApp(t *testing.T) (*app.App, profiles.Profile, string, string) {
+	t.Helper()
 	port, err := strconv.ParseUint(os.Getenv("RILO_TEST_PORT"), 10, 16)
 	if err != nil {
 		t.Skip("set RILO_TEST_PORT for a disposable PostgreSQL instance")
@@ -173,8 +201,14 @@ func Test_Postgres_ExportAll(t *testing.T) {
 	t.Cleanup(func() { _ = a.ServiceShutdown() })
 	p := a.NewProfile()
 	p.Host, p.Port, p.Username, p.TLS, p.Guard = "127.0.0.1", uint16(port), "postgres", false, false
+	return a, p, os.Getenv("RILO_TEST_PASSWORD"), dir
+}
+
+func Test_Postgres_ExportAll(t *testing.T) {
+	t.Parallel()
+	a, p, password, dir := postgresApp(t)
 	shortLimit(t, dir, p)
-	w, err := a.Connect(p, os.Getenv("RILO_TEST_PASSWORD"), "")
+	w, err := a.Connect(p, password, "")
 	require.NoError(t, err)
 	checkExport(t, exportCase{
 		a: a, token: w.Token, dir: t.TempDir(), format: "csv", count: 30_000,
@@ -186,6 +220,52 @@ func Test_Postgres_ExportAll(t *testing.T) {
 		after:  "INSERT INTO items VALUES (2)",
 		slow:   "SELECT generate_series(1, 100000000000)",
 	})
+}
+
+// A query without LIMIT must not wait for rows that nobody sees, and its pages must fit together.
+func Test_Postgres_RowLimit(t *testing.T) {
+	t.Parallel()
+	a, p, password, _ := postgresApp(t)
+	w, err := a.Connect(p, password, "")
+	require.NoError(t, err)
+	table := "rilo_" + strings.ToLower(p.ID)
+	// Above a quarter of the shared buffers, scans of a table can start in the middle.
+	commands(t, a, w.Token, "CREATE UNLOGGED TABLE "+table+" AS SELECT id, repeat('x', 1000) AS filler FROM generate_series(1, 60000) id")
+	defer commands(t, a, w.Token, "DROP TABLE "+table)
+	page := func(query string, skip int) [][]*string {
+		t.Helper()
+		out, e := a.Page(w.Token, "a", "page", query, skip, 500)
+		require.NoError(t, e)
+		require.Empty(t, out.Error)
+		require.Equal(t, "I", out.Tx)
+		require.True(t, out.Results[0].Truncated)
+		require.Len(t, out.Results[0].Rows, 500)
+		return out.Results[0].Rows
+	}
+	for _, skip := range []int{0, 500, 10_000, 10_500, 50_000, 0} {
+		require.Equal(t, strconv.Itoa(skip+1), *page("TABLE "+table, skip)[0][0])
+	}
+	start := time.Now()
+	// Reading all 60 billion rows would take hours.
+	page("SELECT id FROM "+table+" CROSS JOIN generate_series(1, 1000000)", 10_000)
+	require.Less(t, time.Since(start), 10*time.Second)
+
+	// PostgreSQL can sort for a limit in memory. A function in a query runs only for the rows that Rilo reads.
+	commands(t, a, w.Token, `CREATE TEMP TABLE done (id int);
+CREATE FUNCTION pg_temp.finish(job int) RETURNS int LANGUAGE sql AS 'INSERT INTO done VALUES (job) RETURNING id'`)
+	require.Len(t, commands(t, a, w.Token, "SELECT pg_temp.finish(id) FROM generate_series(1, 2000) id").Results[0].Rows, 500)
+	require.Equal(t, "501", *commands(t, a, w.Token, "SELECT count(*) FROM done").Results[0].Rows[0][0])
+
+	// A query that fails while it runs must not run again. A rollback does not undo nextval.
+	commands(t, a, w.Token, `CREATE TEMP SEQUENCE used;
+CREATE FUNCTION pg_temp.fail() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('used'); EXECUTE 'SELEC'; RETURN 1; END $$;
+CREATE FUNCTION pg_temp.refuse() RETURNS int LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('used'); RAISE 'syntax error (position 1)'; END $$`)
+	for i, call := range []string{"fail", "refuse"} {
+		out, e := a.Run(w.Token, "a", "test", []string{"SELECT pg_temp." + call + "() FROM generate_series(1, 2)"}, 500)
+		require.NoError(t, e)
+		require.Contains(t, out.Error, "syntax error")
+		require.Equal(t, strconv.Itoa(i+1), *commands(t, a, w.Token, "SELECT last_value FROM used").Results[0].Rows[0][0])
+	}
 }
 
 func Test_ClickHouse_ExportAll(t *testing.T) {

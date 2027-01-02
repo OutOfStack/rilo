@@ -44,6 +44,8 @@ To build it locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) a
 - [internal/profiles](internal/profiles) validates connection settings and manages credentials.
 - [frontend/src](frontend/src) contains the connection form, object browser, editor, and results grid. The build regenerates `frontend/bindings`. The logo is [logo.svg](build/logo.svg). After changing it, render `build/appicon.png` and `build/windows/icon.ico` again.
 
+To add a database engine, follow [its checklist](.agents/skills/add-engine/SKILL.md).
+
 ## Lint and test
 
 Run `make test` to run both suites without building the desktop app. `make test-go` runs the Go tests under `internal/` and `make test-ts` runs the frontend tests with Node.js. The integration tests for database servers are opt-in. The SQLite tests use temporary files and always run.
@@ -98,7 +100,7 @@ podman run -d --rm --name rilo-redis -p 56379:6379 docker.io/library/redis:8-alp
 
 - Test connection changes with a disposable profile. Check that a failed database switch preserves the original workspace and a successful switch refreshes the tree. TLS defaults to on and can be turned off for any host. Profile metadata lives in `%LOCALAPPDATA%\Rilo\profiles` on Windows and `~/Library/Application Support/Rilo/profiles` on macOS. Deleting a profile retains its hand-edited TOML.
 - Check that selecting SQL runs exactly that text. Edit the query after running it and verify that **Earlier SQL** displays the original. Switch between two connected databases and verify that each tab retains its backend PID, SQL and results. Disconnecting preserves tabs. Restarting restores only the SQL from the configured autosave folder, without connecting.
-- Each connected profile has one metadata connection and up to eight query sessions on demand. Check manual disconnect, idle expiry and optional disconnect on a new connection with an open transaction. A run can display up to 100 result sets. Preview limits cap retained data, but PostgreSQL can still process and transmit additional rows.
+- Each connected profile has one metadata connection and up to eight query sessions on demand. Check manual disconnect, idle expiry and optional disconnect on a new connection with an open transaction. A run can display up to 100 result sets. How engines limit and page rows is in [the add-engine skill](.agents/skills/add-engine/SKILL.md#row-limit-pages-and-export). What that means for each database is in [the usage guide](skills/rilo/SKILL.md).
 - For transfers, check empty strings and SQL NULL. CSV export flattens NULL to empty and escapes formula prefixes. JSON Lines preserves NULL and writes other values as text. **Export all rows** must stream a result of any size without keeping it in memory, and a failed or cancelled one must leave an existing file intact. CSV import appends text values in a separate transaction, or in batches on ClickHouse.
 - Review generated SQL as a draft. Table DDL omits standalone indexes, permissions, and storage settings.
 

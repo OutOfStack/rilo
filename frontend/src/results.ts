@@ -4,7 +4,11 @@ import { isNumeric } from './engines'
 import type { Engine } from './engines'
 import { $, escape as h, btn, modal, openMenu, show } from './ui'
 
-export function table(r: engine.Result) {
+/** What one line of a result is called. */
+export const nounOf = (r: engine.Result) => (r.Documents ? 'document' : 'row')
+
+/** Builds the grid. Its first row has the number after start. */
+export function table(r: engine.Result, start = 0) {
   const numeric = r.Columns!.map((c) => isNumeric(c.Type))
   const cell = r.Documents ? () => 'document' : (i: number) => (numeric[i] ? 'numeric' : '')
   const headers = r
@@ -16,7 +20,7 @@ export function table(r: engine.Result) {
     .Rows!.map(
       (row, n) =>
         '<tr><td>' +
-        (n + 1) +
+        (start + n + 1) +
         '</td>' +
         row!
           .map((v, i) =>
@@ -136,9 +140,9 @@ export function browse(shown: () => Shown) {
       : [result.Rows![row.rowIndex - 1]]
     const column = cell.cellIndex - 1
     const value = result.Rows![row.rowIndex - 1]![column] ?? null
-    const noun = result.Documents ? 'document' : 'row'
+    const noun = nounOf(result)
     const what = 'Copy ' + (rows.length === 1 ? noun : `${rows.length} ${noun}s`) + ' as '
-    $('cellName').textContent = result.Columns![column]?.Name ?? 'Row ' + row.rowIndex
+    $('cellName').textContent = result.Columns![column]?.Name ?? 'Row ' + row.cells[0].textContent
     btn('viewValue').disabled = btn('copyValue').disabled = value === null
     $('viewValue').onclick = () => view(cell, result)
     $('copyValue').onclick = () => api.Copy(value!)

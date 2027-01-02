@@ -1,6 +1,7 @@
 package vertica_test
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/pem"
@@ -60,15 +61,16 @@ func row(values ...string) string {
 }
 
 // serve starts a server that accepts only TLS and any login. It sends one of the answers to each request
-// and then waits for a cancel request. That request, with the right key, closes the channel.
-func serve(t *testing.T, answers ...string) (profiles.Target, <-chan struct{}) {
+// and then waits for a cancel request. The first channel closes when it starts to wait, the second one with that request
+// if it has the right key.
+func serve(t *testing.T, answers ...string) (target profiles.Target, waiting, cancelled chan struct{}) {
 	t.Helper()
 	web := httptest.NewTLSServer(nil) // It has a certificate for 127.0.0.1.
 	t.Cleanup(web.Close)
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
-	cancelled := make(chan struct{})
+	waiting, cancelled = make(chan struct{}), make(chan struct{})
 	handle := func(plain net.Conn) {
 		defer func() { _ = plain.Close() }()
 		if _, body, e := message(plain, false); e != nil || binary.BigEndian.Uint32(body) != startTLS {
@@ -96,6 +98,7 @@ func serve(t *testing.T, answers ...string) (profiles.Target, <-chan struct{}) {
 				continue
 			}
 			if len(answers) == 0 {
+				close(waiting)
 				<-cancelled
 				return
 			}
@@ -112,20 +115,26 @@ func serve(t *testing.T, answers ...string) (profiles.Target, <-chan struct{}) {
 			go handle(conn)
 		}
 	}()
-	target := profiles.Target{Password: "disposable", CA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: web.Certificate().Raw})}
+	target = profiles.Target{Password: "disposable", CA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: web.Certificate().Raw})}
 	target.Host, target.Port = "127.0.0.1", uint16(listener.Addr().(*net.TCPAddr).Port) //nolint:forcetypeassert // A TCP port.
-	target.Username, target.Database, target.TLS, target.CAFile, target.ConnectSeconds = "a", "b", true, "ca.crt", 1
-	return target, cancelled
+	// The first TLS handshake can take seconds on a busy machine.
+	target.Username, target.Database, target.TLS, target.CAFile, target.ConnectSeconds = "a", "b", true, "ca.crt", 30
+	return target, waiting, cancelled
 }
 
 func Test_Connect_CancelUsesTLS(t *testing.T) {
 	t.Parallel()
-	target, cancelled := serve(t)
-	_, _, err := vertica.Connect(t.Context(), target)
+	target, waiting, cancelled := serve(t)
+	ctx, stop := context.WithCancel(t.Context())
+	go func() {
+		<-waiting
+		stop()
+	}()
+	_, _, err := vertica.Connect(ctx, target)
 	require.Error(t, err)
 	select {
 	case <-cancelled:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no cancel request over TLS")
 	}
 }
@@ -138,7 +147,7 @@ func Test_Connect_MalformedAnswer(t *testing.T) {
 		"too few columns":              describe(1) + row("a"),
 		"two billion user types":       answer("T", "\x00\x00\x7f\xff\xff\xff"),
 	} {
-		target, _ := serve(t, text)
+		target, _, _ := serve(t, text)
 		_, _, err := vertica.Connect(t.Context(), target)
 		require.EqualError(t, err, "could not verify the connected database", name)
 	}
@@ -155,7 +164,7 @@ func Test_Run_MalformedAnswer(t *testing.T) {
 		"a length cut off":      describe(1) + answer("D", "\x00\x01\x00\x00"),
 		"a value of size minus": describe(1) + answer("D", "\x00\x01\xff\xff\xff\xf0a"),
 	} {
-		target, _ := serve(t, describe(4)+row("a", "b", "public", "Vertica Analytic Database v1"), text)
+		target, _, _ := serve(t, describe(4)+row("a", "b", "public", "Vertica Analytic Database v1"), text)
 		target.QuerySeconds = 5
 		conn, _, err := vertica.Connect(t.Context(), target)
 		require.NoError(t, err)

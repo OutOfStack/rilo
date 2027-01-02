@@ -111,9 +111,11 @@
         ><select id="sets" aria-label="Statement result" hidden></select
         ><button id="source" title="Return to source SQL"></button
         ><span id="count" aria-live="polite"></span
+        ><button id="previousPage" aria-label="Previous rows" hidden><i data-i="left"></i></button
+        ><button id="nextPage" aria-label="Next rows" hidden><i data-i="right"></i></button
         ><label
           class="push row muted"
-          title="Rows kept from each result of the next run, up to 10,000"
+          title="Rows kept from each result of the next run or page, up to 10,000"
           >Row limit<input id="limit" type="number" min="1" max="10000" value="500" /></label
         ><button id="exportData"><i data-i="download"></i>Export</button
         ><button id="toggleResults" aria-label="Hide results" title="Hide results">

@@ -14,7 +14,7 @@ import { closedTabs } from './closed'
 import { connections, databaseOf, environmentTag, shortName, targetOf } from './connections'
 import { catalog, reload, suggest } from './catalog'
 import { engineOf } from './engines'
-import { browse, table } from './results'
+import { browse, nounOf, table } from './results'
 
 interface Tab {
   id: string
@@ -29,6 +29,8 @@ interface Tab {
   /** What ran, and the connection it ran on. */
   source?: { doc: EditorState['doc']; sql: string; from?: number; label: string; token: string }
   index: number
+  /** How many rows come before each page up to the one shown. The first page has none. */
+  pages: number[]
   altered?: boolean
 }
 let token = '',
@@ -112,7 +114,7 @@ function createTab(
   })
   const named = !!title
   title ||= profileID ? 'Query ' + ++serial : ''
-  return { id, profileID, title, named, given: engine.starter, state, index: 0 }
+  return { id, profileID, title, named, given: engine.starter, state, index: 0, pages: [0] }
 }
 function newTab(doc = '', title = '', run = false, profileID = current.profileID) {
   if (!profileID) return
@@ -341,9 +343,25 @@ function toolbar() {
   $('source').textContent = source ? (source.doc === s.doc ? source.label : 'Earlier SQL') : ''
   $('source').hidden = !source
 }
+/** The query of a tab, if it can run again. Another session can lack settings and temporary tables that it used. */
+function repeatable({ out, source, profileID }: Tab) {
+  if (out!.Closed || out!.Results!.length !== 1 || out!.Tx !== 'I' || source!.token !== token)
+    return
+  const statements = engineOf(db.profile(profileID)).statements(source!.sql, true)
+  return statements.length === 1 ? statements[0] : undefined
+}
+const isLimited = (tab: Tab, r: engine.Result) => r.Truncated || tab.pages.length > 1
+/** Says which rows are shown. */
+function amount(r: engine.Result, start: number) {
+  const noun = nounOf(r) + 's',
+    count = r.Rows!.length
+  if (!start || !count) return count + ' ' + noun
+  return noun[0].toUpperCase() + noun.slice(1) + ` ${start + 1}–${start + count}`
+}
 function renderResults() {
   toolbar()
-  const { out, index, running } = current
+  const { out, index, running, pages } = current
+  const start = pages.at(-1)!
   const results = out?.Results ?? [],
     r = results[index]
   sets.replaceChildren(
@@ -355,16 +373,26 @@ function renderResults() {
   $('count').textContent =
     (running ? 'Running…  ' : '') +
     (out
-      ? (r?.Columns!.length ? r.Rows!.length + (r!.Documents ? ' documents · ' : ' rows · ') : '') +
+      ? (r?.Columns!.length ? amount(r, start) + ' · ' : '') +
         out.Elapsed +
         ' ms' +
         (r?.Truncated ? ' · Preview limited' : '')
       : '')
+  const limited = !!r && isLimited(current, r)
+  const again = limited && repeatable(current)
+  const previous = btn('previousPage'),
+    next = btn('nextPage')
+  previous.hidden = next.hidden = !limited
+  previous.disabled = !!running || !again || pages.length < 2
+  next.disabled = !!running || !again || !r.Truncated || !r.Rows!.length
+  previous.title = next.title = again
+    ? 'Runs the query again. Without a fixed order, rows can repeat or be missing.'
+    : 'To see other rows, run the query by itself and outside a transaction.'
   const grid = $('grid')
   grid.innerHTML =
     (out?.Error ? '<div role="alert" class="message error">' + h(out.Error) + '</div>' : '') +
     (r?.Columns!.length
-      ? table(r)
+      ? table(r, start)
       : r?.Tag
         ? '<div class="message">' + h(r.Tag) + '</div>'
         : out?.Error
@@ -427,6 +455,7 @@ async function execute(text: string, label: string, from?: number) {
   await busy(tab, async (run) => {
     tab.out = await api.Run(token, tab.id, run, statements, Number(limit.value))
     tab.index = 0
+    tab.pages = [0]
     if (tab.out.Error) showResults(true)
     tab.source = { doc, sql: text, from, label, token: connection.Token }
     tab.altered ||= engineOf(p).alters.test(text)
@@ -461,6 +490,24 @@ $('script').onclick = () => {
 $('cancel').onclick = () => api.Cancel(token, current.id, current.running!)
 $('commit').onclick = () => execute('COMMIT', 'COMMIT')
 $('rollback').onclick = () => execute('ROLLBACK', 'ROLLBACK')
+/** Runs the query of the tab again and shows the last of the pages. */
+async function turn(pages: number[]) {
+  const tab = current,
+    query = repeatable(tab)!,
+    shown = tab.out!.Results
+  await busy(tab, async (run) => {
+    const out = await api.Page(token, tab.id, run, query, pages.at(-1)!, Number(limit.value))
+    tab.out = out
+    // Keep the rows on screen if the others could not be read.
+    if (out.Error) out.Results = shown
+    else tab.pages = pages
+  })
+}
+$('previousPage').onclick = () => turn(current.pages.slice(0, -1))
+$('nextPage').onclick = () => {
+  const { pages, out, index } = current
+  return turn([...pages, pages.at(-1)! + out!.Results![index].Rows!.length])
+}
 /** Runs the query of a tab again and writes every row to a file. */
 const exportAll = (tab: Tab, query: string, format: string) =>
   busy(tab, async (run) => {
@@ -469,28 +516,22 @@ const exportAll = (tab: Tab, query: string, format: string) =>
   })
 $('exportData').onclick = () => {
   const tab = current
-  const { out, source } = tab
-  const result = out!.Results![tab.index]
+  const result = tab.out!.Results![tab.index]
+  const limited = isLimited(tab, result)
   const documents = result.Documents
-  const noun = documents ? 'documents' : 'rows'
-  const statements = engineOf(db.profile(tab.profileID)).statements(source!.sql, true)
-  // Another session can lack settings and temporary tables that the query used.
-  const repeatable =
-    out!.Results!.length === 1 &&
-    out!.Tx === 'I' &&
-    source!.token === token &&
-    statements.length === 1
+  const noun = nounOf(result) + 's'
+  const query = repeatable(tab)
   show(
     'Export results',
     `<p>${result.Rows!.length} ${noun}` +
-      (result.Truncated ? ' from a limited preview' : '') +
+      (limited ? ' from a limited preview' : '') +
       (documents
         ? '. JSON Lines writes each document as Extended JSON on its own line.'
         : '. CSV treats NULL as empty and escapes formula prefixes. JSON Lines keeps NULL distinct and exports values as text.') +
       '</p>' +
-      (!result.Truncated
+      (!limited
         ? ''
-        : repeatable
+        : query
           ? `<label class="row"><input type="checkbox" id="allRows" aria-describedby="allRowsNote">Export all ${noun}</label>
  <p class="note" id="allRowsNote">This runs the query again in read-only mode, without the row limit and the time limit. The data may have changed. A limit in the query itself still applies.</p>`
           : `<p class="note">To export all ${noun}, run the query by itself and outside a transaction.</p>`) +
@@ -500,9 +541,9 @@ $('exportData').onclick = () => {
   )
   for (const fmt of documents ? ['jsonl'] : ['csv', 'jsonl'])
     $(fmt).onclick = async () => {
-      const all = result.Truncated && repeatable && input('allRows').checked
+      const all = limited && query && input('allRows').checked
       modal.close()
-      await (all ? exportAll(tab, statements[0], fmt) : api.Export(result, fmt))
+      await (all ? exportAll(tab, query, fmt) : api.Export(result, fmt))
     }
 }
 async function activity(button: HTMLButtonElement) {

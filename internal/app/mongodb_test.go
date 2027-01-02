@@ -125,6 +125,12 @@ func Test_MongoDB_Commands(t *testing.T) {
 		require.NoError(t, e)
 		return result
 	}
+	// The server must not prepare more documents than Rilo shows.
+	require.Empty(t, run(1, `{ profile: 2 }`, `{ find: "items" }`, `{ aggregate: "items", pipeline: [] }`, `{ profile: 0 }`).Error)
+	sent := commands(t, a, w.Token, `{ find: "system.profile", filter: { $or: [{ "command.find": "items" }, { "command.aggregate": "items" }] }, sort: { ts: 1 } }`).Results[0].Rows
+	require.Len(t, sent, 2)
+	require.Regexp(t, `"batchSize": 2\b`, *sent[0][0])
+	require.Regexp(t, `"batchSize": 2\b`, *sent[1][0])
 	// The second document fails and the others are stored.
 	out = run(500, `{ insert: "items", documents: [{ _id: 3 }, { _id: 1 }, { _id: 4 }], ordered: false }`, `{ drop: "items" }`)
 	require.Regexp(t, `^Command 1: Write 2: 11000 · E11000 duplicate key .+\.$`, out.Error)

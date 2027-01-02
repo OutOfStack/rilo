@@ -80,6 +80,7 @@ type Conn struct {
 	target   string
 	database string // Sent with each request until USE changes it for the session.
 	session  string
+	lost     bool // The server ended the session, and nothing new has run since.
 	closed   bool
 }
 
@@ -221,6 +222,8 @@ var (
 	serverVersion  = regexp.MustCompile(`\s*\(version [^()]*(\([^()]*\))?\)\s*$`)
 )
 
+const sessionLost = "The server ended this tab's session. Its SET, USE and temporary tables are gone. Run again to continue without them"
+
 // Run executes the statements in order and stops at the first error.
 func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, readOnly bool) (out engine.Outcome) {
 	start := time.Now()
@@ -231,6 +234,11 @@ func (c *Conn) Run(ctx context.Context, statements []string, sink *engine.Sink, 
 	sql := strings.Join(statements, "\n")
 	if strings.TrimSpace(sql) == "" || strings.ContainsRune(sql, 0) {
 		out.Error = "Select non-empty SQL without NUL characters."
+		return out
+	}
+	// A repeated query could read other tables without the session.
+	if readOnly && c.lost {
+		out.Error = sessionLost + "."
 		return out
 	}
 	guard := c.guard || readOnly
@@ -322,7 +330,8 @@ func (c *Conn) send(ctx context.Context, sql string, sink *engine.Sink, readonly
 		// Stopping early could cut a write short.
 		return sink.Keep(r, row) || !reads
 	})
-	if ctx.Err() != nil || errors.Is(err, bufio.ErrTooLong) || result.Truncated && reads {
+	cut := result.Truncated && reads && !sink.Limited(sql)
+	if ctx.Err() != nil || errors.Is(err, bufio.ErrTooLong) || cut {
 		// The server does not always stop by itself when Rilo stops reading.
 		tries := killTries
 		if readonly {
@@ -330,19 +339,19 @@ func (c *Conn) send(ctx context.Context, sql string, sink *engine.Sink, readonly
 		}
 		if killed := c.kill(ctx, id, own.server, tries); !killed && !readonly {
 			// Without a server name, a query that ended by itself looks the same.
-			running = result.Truncated && reads && own.server != ""
+			running = cut && own.server != ""
 			if err != nil {
 				err = errors.Join(err, errStillRunning)
 			}
 		}
 	}
 	if e, ok := errors.AsType[*ch.Exception](err); ok && e.Code == codeSessionNotFound {
-		c.session, c.database = "", c.target
+		c.session, c.database, c.lost = "", c.target, true
 	}
 	if err != nil {
 		return result, err
 	}
-	c.session = session
+	c.session, c.lost = session, false
 	if word := firstWord.FindStringSubmatch(sql); word != nil {
 		result.Tag = strings.ToUpper(word[1])
 	}
@@ -475,7 +484,7 @@ func describe(ctx context.Context, err error) string {
 	}
 	if e, ok := errors.AsType[*ch.Exception](err); ok {
 		if e.Code == codeSessionNotFound {
-			return "The server ended this tab's session. Its SET, USE and temporary tables are gone. Run again to continue without them"
+			return sessionLost
 		}
 		return fmt.Sprintf("%d · %s", e.Code, strings.TrimSuffix(serverVersion.ReplaceAllString(e.Message, ""), "."))
 	}
